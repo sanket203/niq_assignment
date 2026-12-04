@@ -1,0 +1,118 @@
+# Object Counter - task runner
+# Run `make help` to list the available targets.
+
+SHELL := /bin/bash
+
+# ---- Configuration (override on the command line, e.g. `make run PORT=8000`) ----
+
+# First Python >= 3.10 found on PATH; override with `make install PYTHON=/path/to/python`.
+PYTHON ?= $(shell for p in python3.13 python3.12 python3.11 python3.10 python3; do \
+	command -v $$p >/dev/null 2>&1 && $$p -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
+	&& { command -v $$p; break; }; done)
+
+VENV        := .venv
+VENV_BIN    := $(VENV)/bin
+export PYTHONPATH := .
+
+MODEL_NAME    ?= ssd_mobilenet_v2
+MODEL_URL     ?= http://download.tensorflow.org/models/object_detection/ssd_mobilenet_v2_coco_2018_03_29.tar.gz
+MODEL_DIR     := tmp/model
+MODEL_ARCHIVE := tmp/model.tar.gz
+MODEL_FILE    := $(MODEL_DIR)/$(MODEL_NAME)/1/saved_model.pb
+
+TFS_CONTAINER   ?= tfserving
+TFS_PORT        ?= 8501
+MONGO_CONTAINER ?= test-mongo
+MONGO_PORT      ?= 27017
+
+# Threads for TensorFlow Serving. Defaults to the number of CPUs (works on Linux and macOS).
+NUM_CORES ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+
+IMAGE     ?= resources/images/boy.jpg
+THRESHOLD ?= 0.9
+HOST      ?= localhost
+PORT      ?= 5000
+
+.DEFAULT_GOAL := help
+.PHONY: help install test run run-prod model services services-up services-down \
+	tfserving-up tfserving-down mongo-up mongo-down call clean clean-all
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+# ---- Python environment ----
+
+$(VENV_BIN)/activate: requirements.txt
+	@test -n "$(PYTHON)" || { echo "Error: Python >= 3.10 not found. Install it or pass PYTHON=/path/to/python"; exit 1; }
+	@echo "Creating virtualenv with $(PYTHON)"
+	$(PYTHON) -m venv $(VENV)
+	$(VENV_BIN)/pip install --quiet --upgrade pip
+	$(VENV_BIN)/pip install --quiet -r requirements.txt
+	@touch $(VENV_BIN)/activate
+
+install: $(VENV_BIN)/activate ## Create the virtualenv and install dependencies
+
+test: install ## Run the test suite
+	$(VENV_BIN)/pytest
+
+# ---- Running the application ----
+
+run: install ## Run the API with fake detector and in-memory repo (ENV=dev)
+	ENV=dev $(VENV_BIN)/python -m counter.entrypoints.webapp
+
+run-prod: install ## Run the API against TF Serving and MongoDB (start them with `make services`)
+	ENV=prod TFS_PORT=$(TFS_PORT) MONGO_PORT=$(MONGO_PORT) $(VENV_BIN)/python -m counter.entrypoints.webapp
+
+call: ## Send an image to the running API (IMAGE=..., THRESHOLD=...)
+	curl -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/object-count
+
+# ---- Model ----
+
+model: $(MODEL_FILE) ## Download the SSD MobileNet v2 (COCO) model into tmp/model
+
+$(MODEL_FILE):
+	@mkdir -p $(MODEL_DIR)/$(MODEL_NAME)/1
+	curl -fL -o $(MODEL_ARCHIVE) $(MODEL_URL)
+	tar -xzf $(MODEL_ARCHIVE) -C $(MODEL_DIR)
+	mv $(MODEL_DIR)/ssd_mobilenet_v2_coco_2018_03_29/saved_model/saved_model.pb $(MODEL_FILE)
+	rm -rf $(MODEL_ARCHIVE) $(MODEL_DIR)/ssd_mobilenet_v2_coco_2018_03_29
+	chmod -R a+rX $(MODEL_DIR)
+
+# ---- Docker services ----
+
+services: services-up ## Alias for services-up
+
+services-up: tfserving-up mongo-up ## Start TF Serving and MongoDB containers
+
+services-down: tfserving-down mongo-down ## Stop TF Serving and MongoDB containers
+
+tfserving-up: model ## Start TensorFlow Serving with the model
+	@docker ps --format '{{.Names}}' | grep -qx $(TFS_CONTAINER) && echo "$(TFS_CONTAINER) already running" || \
+	docker run --rm -d \
+		--name=$(TFS_CONTAINER) \
+		-p $(TFS_PORT):8501 \
+		--mount type=bind,source=$(CURDIR)/$(MODEL_DIR),target=/models \
+		-e OMP_NUM_THREADS=$(NUM_CORES) \
+		-e TENSORFLOW_INTRA_OP_PARALLELISM=$(NUM_CORES) \
+		-e MODEL_NAME=$(MODEL_NAME) \
+		tensorflow/serving
+
+tfserving-down: ## Stop TensorFlow Serving
+	-docker stop $(TFS_CONTAINER)
+
+mongo-up: ## Start MongoDB
+	@docker ps --format '{{.Names}}' | grep -qx $(MONGO_CONTAINER) && echo "$(MONGO_CONTAINER) already running" || \
+	docker run --rm -d --name $(MONGO_CONTAINER) -p $(MONGO_PORT):27017 mongo:latest
+
+mongo-down: ## Stop MongoDB
+	-docker stop $(MONGO_CONTAINER)
+
+# ---- Housekeeping ----
+
+clean: ## Remove caches and debug images
+	rm -rf .pytest_cache tmp/debug
+	find . -path ./$(VENV) -prune -o -name '__pycache__' -type d -exec rm -rf {} +
+
+clean-all: clean ## Also remove the virtualenv and downloaded model
+	rm -rf $(VENV) $(MODEL_DIR)
