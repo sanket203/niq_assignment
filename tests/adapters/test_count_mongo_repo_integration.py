@@ -8,7 +8,7 @@ import threading
 import uuid
 
 import pytest
-from pymongo import MongoClient
+from pymongo import MongoClient, monitoring
 
 from counter.adapters.count_repo import CountMongoDBRepo
 from counter.domain.models import ObjectCount
@@ -32,6 +32,30 @@ def database(server):
     admin = MongoClient(*server)
     admin.drop_database(name)
     admin.close()
+
+
+class CommandRecorder(monitoring.CommandListener):
+    """Records the names of commands sent to MongoDB while `recording` is set.
+
+    pymongo listeners are process-wide and cannot be removed, so it is registered once and idle
+    outside the test that uses it.
+    """
+    recording = False
+    commands = []
+
+    def started(self, event):
+        if self.recording:
+            self.commands.append(event.command_name)
+
+    def succeeded(self, event):
+        pass
+
+    def failed(self, event):
+        pass
+
+
+RECORDER = CommandRecorder()
+monitoring.register(RECORDER)  # applies to clients created after this point
 
 
 def make_repo(server, database):
@@ -79,3 +103,19 @@ def test_concurrent_first_inserts_create_one_document_per_class(server, database
     assert all(total.count == writers for total in totals)
     for repo in repos:
         repo.close()
+
+
+def test_one_update_command_for_many_classes(server, database):
+    repo = make_repo(server, database)
+    repo.read_values()  # first use creates the index; keep it out of the count
+    RECORDER.commands.clear()
+
+    RECORDER.recording = True
+    try:
+        repo.update_values([ObjectCount(f"class{i}", 1) for i in range(10)])
+    finally:
+        RECORDER.recording = False
+
+    assert RECORDER.commands == ["update"]
+    assert len(repo.read_values()) == 10
+    repo.close()

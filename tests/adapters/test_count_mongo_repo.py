@@ -1,8 +1,9 @@
-"""Unit tests for CountMongoDBRepo's client lifecycle. MongoClient is replaced, so no server is needed."""
-from unittest.mock import MagicMock, call
+"""Unit tests for CountMongoDBRepo. MongoClient is replaced, so no server is needed."""
+from unittest.mock import MagicMock
 
 import pytest
-from pymongo.errors import DuplicateKeyError
+from pymongo import UpdateOne
+from pymongo.errors import BulkWriteError
 
 from counter.adapters import count_repo
 from counter.adapters.count_repo import CountMongoDBRepo
@@ -44,8 +45,7 @@ def test_calls_use_the_counter_collection_of_the_configured_database(mongo_clien
     result = repo.read_values(['cat'])
 
     client.__getitem__.assert_called_once_with('counter_db')
-    collection.update_one.assert_called_once_with(
-        {'object_class': 'cat'}, {'$inc': {'count': 1}}, upsert=True)
+    collection.bulk_write.assert_called_once_with([upsert('cat', 1)], ordered=False)
     collection.find.assert_called_once_with({'object_class': {'$in': ['cat']}})
     assert result == [ObjectCount('cat', 3)]
 
@@ -70,23 +70,77 @@ def test_unique_index_on_object_class_is_created_once_on_first_use(mongo_client_
     collection_of(mongo_client_class).create_index.assert_called_once_with('object_class', unique=True)
 
 
-def test_upsert_is_retried_once_when_a_concurrent_insert_won(mongo_client_class):
+def upsert(object_class, count):
+    return UpdateOne({'object_class': object_class}, {'$inc': {'count': count}}, upsert=True)
+
+
+def bulk_write_error(*write_errors):
+    """A BulkWriteError whose writeErrors are (index, code) pairs."""
+    return BulkWriteError({'writeErrors': [{'index': index, 'code': code, 'errmsg': 'error'}
+                                           for index, code in write_errors],
+                           'writeConcernErrors': []})
+
+
+def test_all_classes_are_sent_in_one_bulk_write(mongo_client_class):
     collection = collection_of(mongo_client_class)
-    collection.update_one.side_effect = [DuplicateKeyError('E11000 duplicate key'), None]
     repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
 
-    repo.update_values([ObjectCount('cat', 2)])
+    repo.update_values([ObjectCount('dog', 2), ObjectCount('cat', 1), ObjectCount('cup', 3)])
 
-    expected = call({'object_class': 'cat'}, {'$inc': {'count': 2}}, upsert=True)
-    assert collection.update_one.call_args_list == [expected, expected]
+    collection.bulk_write.assert_called_once_with(
+        [upsert('cat', 1), upsert('cup', 3), upsert('dog', 2)], ordered=False)
+    collection.update_one.assert_not_called()
 
 
-def test_a_second_duplicate_key_error_is_raised(mongo_client_class):
-    collection_of(mongo_client_class).update_one.side_effect = DuplicateKeyError('E11000 duplicate key')
+def test_counts_for_the_same_class_are_summed_into_one_upsert(mongo_client_class):
+    collection = collection_of(mongo_client_class)
     repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
 
-    with pytest.raises(DuplicateKeyError):
+    repo.update_values([ObjectCount('cat', 1), ObjectCount('dog', 1), ObjectCount('cat', 2)])
+
+    collection.bulk_write.assert_called_once_with([upsert('cat', 3), upsert('dog', 1)], ordered=False)
+
+
+def test_no_values_sends_nothing(mongo_client_class):
+    collection = collection_of(mongo_client_class)
+    repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
+
+    repo.update_values([])
+
+    collection.bulk_write.assert_not_called()
+
+
+def test_only_upserts_that_lost_an_insert_race_are_retried(mongo_client_class):
+    collection = collection_of(mongo_client_class)
+    collection.bulk_write.side_effect = [bulk_write_error((1, 11000)), None]
+    repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
+
+    repo.update_values([ObjectCount('cat', 1), ObjectCount('dog', 2), ObjectCount('cup', 3)])
+
+    retry = collection.bulk_write.call_args_list[1]
+    assert collection.bulk_write.call_count == 2
+    assert retry.args == ([upsert('cup', 3)],)  # sorted: cat, cup, dog -> index 1 is cup
+    assert retry.kwargs == {'ordered': False}
+
+
+def test_a_second_failure_is_raised(mongo_client_class):
+    collection = collection_of(mongo_client_class)
+    collection.bulk_write.side_effect = bulk_write_error((0, 11000))
+    repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
+
+    with pytest.raises(BulkWriteError):
         repo.update_values([ObjectCount('cat', 1)])
+    assert collection.bulk_write.call_count == 2
+
+
+def test_other_write_errors_are_raised_without_retry(mongo_client_class):
+    collection = collection_of(mongo_client_class)
+    collection.bulk_write.side_effect = bulk_write_error((0, 11000), (1, 121))  # 121: validation failed
+    repo = CountMongoDBRepo('mongo.example', 27017, 'counter_db')
+
+    with pytest.raises(BulkWriteError):
+        repo.update_values([ObjectCount('cat', 1), ObjectCount('dog', 1)])
+    assert collection.bulk_write.call_count == 1
 
 
 def test_close_closes_the_client(mongo_client_class):

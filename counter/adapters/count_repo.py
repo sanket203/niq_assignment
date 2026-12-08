@@ -1,11 +1,14 @@
+from collections import Counter
 from typing import List
 
 from psycopg_pool import ConnectionPool
-from pymongo import MongoClient
-from pymongo.errors import DuplicateKeyError
+from pymongo import MongoClient, UpdateOne
+from pymongo.errors import BulkWriteError
 
 from counter.domain.models import ObjectCount
 from counter.domain.ports import ObjectCountRepo
+
+DUPLICATE_KEY = 11000  # MongoDB error code for a unique index violation
 
 
 class CountInMemoryRepo(ObjectCountRepo):
@@ -93,30 +96,42 @@ class CountMongoDBRepo(ObjectCountRepo):
         return object_counts
 
     def update_values(self, new_values: List[ObjectCount]):
-        """Add each count to its class's total with an atomic $inc upsert.
+        """Add each count to its class's total with atomic $inc upserts, all sent in one bulk write.
+
+        Counts for the same class are summed first, so each class is one upsert.
 
         In: list of ObjectCount. Out: none.
         """
-        self.__ensure_unique_index()
+        totals = Counter()
         for value in new_values:
-            self.__increment(value)
-
-    def __increment(self, value: ObjectCount):
-        """Upsert one class's count, retrying once if a concurrent insert of the same class won.
-
-        When two upserts of a new class race, the unique index rejects the second insert with
-        DuplicateKeyError. MongoDB 4.2+ already retries this upsert on the server (equality match on
-        the unique field, which the update does not change); this retry is a fallback for cases the
-        server does not cover. The document exists by then, so the retry is a plain update.
-
-        In: ObjectCount. Out: none.
-        """
-        query = {'object_class': value.object_class}
-        update = {'$inc': {'count': value.count}}
+            totals[value.object_class] += value.count
+        if not totals:
+            return  # bulk_write rejects an empty list
+        self.__ensure_unique_index()
+        upserts = [UpdateOne({'object_class': object_class}, {'$inc': {'count': count}}, upsert=True)
+                   for object_class, count in sorted(totals.items())]
         try:
-            self.__counter_col.update_one(query, update, upsert=True)
-        except DuplicateKeyError:
-            self.__counter_col.update_one(query, update, upsert=True)
+            self.__counter_col.bulk_write(upserts, ordered=False)
+        except BulkWriteError as error:
+            self.__counter_col.bulk_write(self.__lost_insert_races(upserts, error), ordered=False)
+
+    @staticmethod
+    def __lost_insert_races(upserts: List[UpdateOne], error: BulkWriteError) -> List[UpdateOne]:
+        """Return the upserts to retry after a bulk write, or re-raise if any failure is not retryable.
+
+        When two upserts of a new class race, the unique index rejects the second insert with a
+        duplicate key error (code 11000). MongoDB 4.2+ already retries such upserts on the server
+        (equality match on the unique field, which the update does not change); this retry is a
+        fallback for cases the server does not cover. The document exists by then, so the retry is a
+        plain update. The write is unordered, so the other upserts were applied and are not resent.
+
+        In: the upserts sent, the BulkWriteError. Out: the upserts that lost an insert race.
+        """
+        write_errors = error.details.get('writeErrors', [])
+        if error.details.get('writeConcernErrors') or not write_errors \
+                or any(write_error['code'] != DUPLICATE_KEY for write_error in write_errors):
+            raise error
+        return [upserts[write_error['index']] for write_error in write_errors]
 
     def close(self) -> None:
         """Close the MongoDB client and its connections.
@@ -167,6 +182,9 @@ class CountPostgresRepo(ObjectCountRepo):
         # Sorting gives every transaction the same row-locking order, which prevents deadlocks
         # between concurrent requests that update the same classes.
         """Add each count to its class's total, all in one transaction.
+
+        psycopg's executemany sends the upserts in pipeline mode, so all classes go to the server in
+        one round trip rather than one per class.
 
         In: list of ObjectCount. Out: none.
         """

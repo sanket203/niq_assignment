@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | *pending* |
+| 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | *pending* |
+| 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | `919b55f` |
 | 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | `c32ad19` |
 | 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | `b08e7be` |
 | 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | `0013eee` |
@@ -15,6 +16,51 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 9. MongoDB: one round trip per update
+
+**Problem.** `CountMongoDBRepo.update_values` sent one `update_one` per class, so a request that
+found 10 classes made 10 round trips to MongoDB. Measured with a pymongo command listener against
+the local MongoDB: updating 10 classes sent **10** `update` commands.
+
+**Change.**
+- `update_values` builds one `UpdateOne` upsert per class and sends them all with **one
+  unordered `bulk_write`**. Measured again: **1** `update` command for 10 classes.
+- Counts for the same class in one call are summed first, so each class is one upsert. Classes are
+  sent in sorted order, as in the PostgreSQL adapter.
+- An empty list sends nothing (`bulk_write` rejects an empty list).
+- **Retry after a lost insert race, now per upsert.** If the bulk write fails only with duplicate
+  key errors (code 11000), just the failed upserts are resent, once. The write is unordered, so the
+  other upserts were already applied and are not resent (resending them would count twice). Any
+  other write error, a write-concern error, or a second failure is raised.
+
+**PostgreSQL was already one round trip.** `CountPostgresRepo` uses psycopg's `executemany`, which
+sends all the upserts in pipeline mode when libpq supports it. The bundled libpq is 18 and
+`psycopg.Pipeline.is_supported()` is `True`, so nothing changed there except a docstring saying so.
+
+**Decisions.**
+- **Unordered.** The upserts are independent, so the server may apply them in any order and keeps
+  going after a failure; the error then lists exactly which ones failed, which is what makes the
+  targeted retry possible.
+- **Not one transaction.** Unlike the PostgreSQL adapter, a failure can leave some classes updated
+  and others not. A multi-document transaction would need a replica set (the local MongoDB is a
+  single server) and the MongoDB docs exclude transactions from the server-side upsert retry.
+
+**Verification.**
+- `tests/adapters/test_count_mongo_repo.py`: 12 unit tests (6 new or rewritten): all classes in one
+  `bulk_write`, same-class counts summed, empty list sends nothing, only upserts that lost an insert
+  race are retried, a second failure is raised, other write errors are raised without retry.
+  6 fail against the previous code.
+- `tests/adapters/test_count_mongo_repo_integration.py`: new test that counts the commands sent to a
+  real MongoDB; updating 10 classes must send exactly one `update`. Fails against the previous code.
+  The concurrent-insert race test still passes (200 documents for 200 classes, no duplicates).
+- `make test`: 64 passed. `make test-integration`: 10 passed.
+- Against the real services: `ENV=prod` CLI with TF Serving and MongoDB gives the same counts.
+
+**Files.** `counter/adapters/count_repo.py`, `tests/adapters/test_count_mongo_repo.py`,
+`tests/adapters/test_count_mongo_repo_integration.py`
 
 ---
 
@@ -77,8 +123,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
   before and created the unique index on `prod_counter.counter`; with MongoDB on a closed port, the
   call fails with `ServerSelectionTimeoutError` after about 5 seconds.
 
-**Not changed.** Each class is still a separate `update_one` round trip; `bulk_write` could send them
-in one.
+**Not changed.** Each class was still a separate `update_one` round trip; fixed in change 9.
 
 **Files.** `counter/adapters/count_repo.py`, `tests/adapters/test_count_mongo_repo.py` (new),
 `tests/adapters/test_count_mongo_repo_integration.py` (new), `Makefile`, `README.md`
