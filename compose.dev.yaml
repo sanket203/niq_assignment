@@ -1,0 +1,18 @@
+# Development overlay for compose.yaml, used by `make services`:
+#
+#   docker compose -p object-counter-dev -f compose.yaml -f compose.dev.yaml up -d --wait tfserving mongo postgres
+#
+# Publishes TF Serving, MongoDB and PostgreSQL on 127.0.0.1, so the API can run outside Docker
+# (`make run-prod`) and the integration tests can reach the databases. The api service is not started.
+# The separate project name keeps these containers and their data apart from `make up`.
+services:
+  tfserving:
+    ports:
+      - "127.0.0.1:${TFS_PORT:-8501}:8501"
+  mongo:
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+  postgres:
+    ports:
+      # 5433, not 5432, so it does not clash with a locally installed PostgreSQL.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"

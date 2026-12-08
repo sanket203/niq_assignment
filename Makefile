@@ -14,31 +14,23 @@ VENV        := .venv
 VENV_BIN    := $(VENV)/bin
 export PYTHONPATH := .
 
-MODEL_NAME    ?= ssd_mobilenet_v2
-MODEL_DIR     := tmp/model
-MODEL_FILE    := $(MODEL_DIR)/$(MODEL_NAME)/1/saved_model.pb
-
-TFS_CONTAINER   ?= tfserving
-TFS_PORT        ?= 8501
-MONGO_CONTAINER ?= test-mongo
-MONGO_PORT      ?= 27017
-
-# Local PostgreSQL container. These credentials are for the throwaway local container only;
-# real deployments pass their own POSTGRES_DSN.
-POSTGRES_IMAGE     ?= postgres:17
-POSTGRES_CONTAINER ?= counter-postgres
+# Host ports of the development services started by `make services` (compose.dev.yaml reads them).
+TFS_PORT      ?= 8501
+MONGO_PORT    ?= 27017
 # 5433, not 5432, so it does not clash with a locally installed PostgreSQL.
-POSTGRES_PORT      ?= 5433
-POSTGRES_USER      ?= counter
-POSTGRES_PASSWORD  ?= counter
-POSTGRES_DB        ?= counter
-POSTGRES_DSN       ?= postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
+POSTGRES_PORT ?= 5433
+# Throwaway local credentials (user and database are both `counter`, see compose.yaml); real
+# deployments pass their own POSTGRES_DSN.
+POSTGRES_PASSWORD ?= counter
+POSTGRES_DSN      ?= postgresql://counter:$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/counter
+export TFS_PORT MONGO_PORT POSTGRES_PORT POSTGRES_PASSWORD
+
+# The services of compose.yaml with their ports published (compose.dev.yaml), as a separate project
+# so they never touch the stack started by `make up`.
+COMPOSE_DEV := docker compose -p object-counter-dev -f compose.yaml -f compose.dev.yaml
 
 # Count repository used by `make run-prod`: mongo or postgres.
 COUNT_REPO ?= mongo
-
-# Threads for TensorFlow Serving. Defaults to the number of CPUs (works on Linux and macOS).
-NUM_CORES ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
 IMAGE     ?= resources/images/boy.jpg
 THRESHOLD ?= 0.9
@@ -47,8 +39,8 @@ HOST      ?= localhost
 PORT      ?= 5000
 
 .DEFAULT_GOAL := help
-.PHONY: help install test test-integration run run-prod model services services-up services-down \
-	tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all up down
+.PHONY: help install test test-integration run run-prod services services-up services-down \
+	services-reset tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all up down
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -85,14 +77,6 @@ run-prod: install ## Run the API against TF Serving and COUNT_REPO=mongo|postgre
 call: ## Send an image to the running API (IMAGE=..., THRESHOLD=..., ENDPOINT=object-count|predictions)
 	@curl -sS -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/$(ENDPOINT)
 
-# ---- Model ----
-
-model: $(MODEL_FILE) ## Download the SSD MobileNet v2 (COCO) model into tmp/model
-
-# Downloads over HTTPS and checks the SHA-256 (same script as the `model` service in compose.yaml).
-$(MODEL_FILE):
-	sh scripts/download-model.sh $(MODEL_DIR) $(MODEL_NAME)
-
 # ---- Everything in Docker (compose.yaml) ----
 
 up: ## Build and start the whole stack in Docker; API on http://localhost:8080 (API_PORT, COUNT_REPO, DEBUG)
@@ -101,54 +85,40 @@ up: ## Build and start the whole stack in Docker; API on http://localhost:8080 (
 down: ## Stop the Docker stack (keeps the model and stored totals; `docker compose down -v` deletes them)
 	docker compose down
 
-# ---- Docker services ----
+# ---- Development services (compose.yaml + compose.dev.yaml) ----
+# The first start downloads the model (HTTPS, SHA-256 checked) into the `object-counter-model` volume,
+# shared with `make up`. Stored totals are kept in volumes until `make services-reset`.
 
 services: services-up ## Alias for services-up
 
-services-up: tfserving-up mongo-up postgres-up ## Start TF Serving, MongoDB and PostgreSQL containers
+services-up: ## Start TF Serving, MongoDB and PostgreSQL on 127.0.0.1 (TFS_PORT, MONGO_PORT, POSTGRES_PORT) and wait until ready
+	$(COMPOSE_DEV) up -d --wait tfserving mongo postgres
 
-services-down: tfserving-down mongo-down postgres-down ## Stop TF Serving, MongoDB and PostgreSQL containers
+services-down: ## Stop the development services (keeps their stored totals)
+	$(COMPOSE_DEV) down
 
-tfserving-up: model ## Start TensorFlow Serving with the model
-	@docker ps --format '{{.Names}}' | grep -qx $(TFS_CONTAINER) && echo "$(TFS_CONTAINER) already running" || \
-	docker run --rm -d \
-		--name=$(TFS_CONTAINER) \
-		-p $(TFS_PORT):8501 \
-		--mount type=bind,source=$(CURDIR)/$(MODEL_DIR),target=/models \
-		-e OMP_NUM_THREADS=$(NUM_CORES) \
-		-e TENSORFLOW_INTRA_OP_PARALLELISM=$(NUM_CORES) \
-		-e MODEL_NAME=$(MODEL_NAME) \
-		tensorflow/serving
+services-reset: ## Stop the development services and delete their stored totals
+	$(COMPOSE_DEV) down
+	docker volume rm -f object-counter-dev_mongo-data object-counter-dev_postgres-data
+
+tfserving-up: ## Start only TensorFlow Serving (downloads the model on first start)
+	$(COMPOSE_DEV) up -d --wait tfserving
 
 tfserving-down: ## Stop TensorFlow Serving
-	-docker stop $(TFS_CONTAINER)
+	$(COMPOSE_DEV) stop tfserving
 
-mongo-up: ## Start MongoDB and wait until it is ready
-	@docker ps --format '{{.Names}}' | grep -qx $(MONGO_CONTAINER) && echo "$(MONGO_CONTAINER) already running" || \
-	docker run --rm -d --name $(MONGO_CONTAINER) -p $(MONGO_PORT):27017 mongo:latest
-	@for i in $$(seq 1 30); do \
-		docker exec $(MONGO_CONTAINER) mongosh --quiet --eval 'db.runCommand({ping: 1})' >/dev/null 2>&1 && exit 0; \
-		sleep 1; \
-	done; echo "MongoDB did not become ready in 30 seconds"; exit 1
+mongo-up: ## Start only MongoDB and wait until it is ready
+	$(COMPOSE_DEV) up -d --wait mongo
 
 mongo-down: ## Stop MongoDB
-	-docker stop $(MONGO_CONTAINER)
+	$(COMPOSE_DEV) stop mongo
 
-# The SQL files in db/postgres are run by the image on first start, creating the tables.
-# Readiness is checked over TCP: during initialisation PostgreSQL only listens on its local socket.
-postgres-up: ## Start PostgreSQL with the schema from db/postgres and wait until it is ready
-	@docker ps --format '{{.Names}}' | grep -qx $(POSTGRES_CONTAINER) && echo "$(POSTGRES_CONTAINER) already running" || \
-	docker run --rm -d --name $(POSTGRES_CONTAINER) -p $(POSTGRES_PORT):5432 \
-		-e POSTGRES_USER=$(POSTGRES_USER) -e POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) -e POSTGRES_DB=$(POSTGRES_DB) \
-		--mount type=bind,source=$(CURDIR)/db/postgres,target=/docker-entrypoint-initdb.d,readonly \
-		$(POSTGRES_IMAGE)
-	@for i in $$(seq 1 30); do \
-		docker exec $(POSTGRES_CONTAINER) pg_isready -q -h 127.0.0.1 -U $(POSTGRES_USER) -d $(POSTGRES_DB) && exit 0; \
-		sleep 1; \
-	done; echo "PostgreSQL did not become ready in 30 seconds"; exit 1
+# The SQL files in db/postgres are run by the image on first start (empty volume), creating the table.
+postgres-up: ## Start only PostgreSQL and wait until it is ready
+	$(COMPOSE_DEV) up -d --wait postgres
 
 postgres-down: ## Stop PostgreSQL
-	-docker stop $(POSTGRES_CONTAINER)
+	$(COMPOSE_DEV) stop postgres
 
 # ---- Housekeeping ----
 
@@ -156,5 +126,5 @@ clean: ## Remove caches and debug images
 	rm -rf .pytest_cache tmp/debug
 	find . -path ./$(VENV) -prune -o -name '__pycache__' -type d -exec rm -rf {} +
 
-clean-all: clean ## Also remove the virtualenv and downloaded model
-	rm -rf $(VENV) $(MODEL_DIR)
+clean-all: clean ## Also remove the virtualenv and tmp/model (where earlier versions downloaded the model)
+	rm -rf $(VENV) tmp/model

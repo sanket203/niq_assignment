@@ -85,13 +85,15 @@ takes about a minute; later starts reuse it. `make call PORT=8080 ...` also work
 |---|---|
 | `api` | The API, built from the `Dockerfile` and served by gunicorn (2 workers × 4 threads), as an unprivileged user. Published on **127.0.0.1:8080** only. |
 | `model` | Downloads the model into the `model` volume if it is missing, then exits. |
-| `tfserving` | `tensorflow/serving:2.21.0` with the model. |
+| `tfserving` | `tensorflow/serving:2.21.0` with the model. Reported healthy only once the model has answered a prediction (`scripts/tfserving-healthcheck.sh`), so the first real request does not hit a cold model. |
 | `mongo` | `mongo:9.0`, data in the `mongo-data` volume. |
 | `postgres` | `postgres:17`, table created from `db/postgres/`, data in the `postgres-data` volume. |
 
 Only the API is published. TF Serving and the databases are reachable from the `api` container
-only, so the stack does not clash with services already running on this machine (including the
-containers started by `make services`). The API starts once TF Serving and both databases report healthy.
+only, so the stack does not clash with services already running on this machine, including the
+development services started by `make services`. The API starts once TF Serving and both databases
+report healthy. The model volume (`object-counter-model`) is shared with `make services`, so it is
+downloaded once.
 
 Settings, from the shell or a `.env` file next to `compose.yaml`:
 
@@ -109,11 +111,14 @@ under emulation; this has not been tested.
 
 ## Running with the real model and database
 
+To work on the code against the real services, run the services in Docker and the API from your
+checkout, so a change only needs a restart, not an image rebuild:
+
 ```bash
-make services    # download the model (first run only); start TensorFlow Serving, MongoDB and PostgreSQL
+make services    # start TF Serving, MongoDB and PostgreSQL (first run downloads the model)
 make run-prod    # start the API with ENV=prod, storing totals in MongoDB
 make call IMAGE=resources/images/boy.jpg THRESHOLD=0.9   # in another terminal
-make services-down   # stop the containers when done
+make services-down   # stop the services when done; stored totals are kept
 ```
 
 To store the totals in PostgreSQL instead of MongoDB, start the API with:
@@ -122,16 +127,19 @@ To store the totals in PostgreSQL instead of MongoDB, start the API with:
 make run-prod COUNT_REPO=postgres
 ```
 
-`make services`:
-- downloads the model into `tmp/model/ssd_mobilenet_v2/1/saved_model.pb` over HTTPS and checks its
-  SHA-256 (`scripts/download-model.sh`)
-- starts `tensorflow/serving` on port 8501
-- starts `mongo:latest` on port 27017
-- starts `postgres:17` on port **5433** (not 5432, to avoid clashing with a locally installed
-  PostgreSQL), creates the `object_counts` table from `db/postgres/`, and waits until it accepts connections
+`make services` starts the `tfserving`, `mongo` and `postgres` services of `compose.yaml`, with
+`compose.dev.yaml` publishing them on 127.0.0.1:
 
-Running it again is safe: an existing model is not downloaded again and running containers are left as
-they are. The containers are started with `--rm`, so stored totals are lost when they stop.
+| Service | Host port | Notes |
+|---|---|---|
+| TF Serving | `TFS_PORT`, default 8501 | Ready once the model has answered a first prediction. |
+| MongoDB | `MONGO_PORT`, default 27017 | |
+| PostgreSQL | `POSTGRES_PORT`, default **5433** | Not 5432, to avoid clashing with a locally installed PostgreSQL. The `object_counts` table is created on first start. |
+
+They run as a separate Compose project (`object-counter-dev`), so their containers and stored totals
+are independent of `make up`, and both can run at the same time. The make target returns once all three
+are ready. Running it again is safe. Stored totals are kept in Docker volumes until
+`make services-reset`.
 
 ## Tests
 
@@ -154,15 +162,15 @@ schema, so they never touch the application's data.
 | `make run` | Run the API with fakes (`ENV=dev`). |
 | `make run-prod` | Run the API against TensorFlow Serving, storing totals in `COUNT_REPO` (`mongo` or `postgres`). |
 | `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
-| `make model` | Download the model into `tmp/model` (HTTPS, SHA-256 checked; skipped if present). |
 | `make up` / `make down` | Start / stop the whole stack in Docker (`compose.yaml`); API on port 8080. |
-| `make services` / `make services-up` | Start TensorFlow Serving, MongoDB and PostgreSQL in Docker. |
-| `make services-down` | Stop all three containers. |
+| `make services` / `make services-up` | Start TensorFlow Serving, MongoDB and PostgreSQL in Docker (`compose.yaml` + `compose.dev.yaml`), published on 127.0.0.1. |
+| `make services-down` | Stop all three; stored totals are kept. |
+| `make services-reset` | Stop all three and delete their stored totals. |
 | `make tfserving-up` / `make tfserving-down` | Start / stop only TensorFlow Serving. |
 | `make mongo-up` / `make mongo-down` | Start / stop only MongoDB. |
 | `make postgres-up` / `make postgres-down` | Start / stop only PostgreSQL. |
 | `make clean` | Remove caches and debug images (`tmp/debug`). |
-| `make clean-all` | `clean`, plus remove the virtualenv and the downloaded model. |
+| `make clean-all` | `clean`, plus remove the virtualenv and `tmp/model` (left by earlier versions, which downloaded the model there). |
 
 ### Configuration
 
@@ -176,14 +184,13 @@ Make variables can be overridden on the command line, e.g. `make run PORT=8000` 
 | `THRESHOLD` | `0.9` | `call` |
 | `ENDPOINT` | `object-count` | `call` |
 | `HOST` / `PORT` | `localhost` / `5000` | `call` |
-| `TFS_PORT` | `8501` | `tfserving-up`, `run-prod` |
-| `MONGO_PORT` | `27017` | `mongo-up`, `run-prod`, `test-integration` |
-| `COUNT_REPO` | `mongo` | `run-prod` |
-| `POSTGRES_PORT` | `5433` | `postgres-up`, `run-prod`, `test-integration` |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `counter` / `counter` / `counter` | `postgres-up`; local container only |
-| `POSTGRES_DSN` | Built from the four variables above | `run-prod`, `test-integration` |
-| `NUM_CORES` | Number of CPUs (`getconf _NPROCESSORS_ONLN`) | `tfserving-up` (TensorFlow thread count) |
-| `MODEL_NAME` | `ssd_mobilenet_v2` | `model`, `tfserving-up` |
+| `TFS_PORT` | `8501` | `services`, `tfserving-up`, `run-prod` |
+| `MONGO_PORT` | `27017` | `services`, `mongo-up`, `run-prod`, `test-integration` |
+| `POSTGRES_PORT` | `5433` | `services`, `postgres-up`, `run-prod`, `test-integration` |
+| `POSTGRES_PASSWORD` | `counter` (local containers only; user and database are `counter`) | `services`, `postgres-up`, `up` |
+| `POSTGRES_DSN` | Built from `POSTGRES_PASSWORD` and `POSTGRES_PORT` | `run-prod`, `test-integration` |
+| `COUNT_REPO` | `mongo` | `run-prod`, `up` |
+| `API_PORT` | `5000` for `run`/`run-prod`, `8080` for `up` | `run`, `run-prod`, `up` |
 
 The application itself reads these environment variables (see `counter/config.py`):
 
@@ -313,8 +320,11 @@ Each request overwrites the previous request's images. `make clean` removes them
 - **`Python >= 3.10 not found`**: install a newer Python or pass `PYTHON=/path/to/python` to `make install`.
 - **Connection errors on Windows**: replace `localhost` with `127.0.0.1`, e.g. `make call HOST=127.0.0.1`.
 - **Port already in use**: change it, e.g. `make services TFS_PORT=8502` and then `make run-prod TFS_PORT=8502`.
+  Containers from older versions of this Makefile (`tfserving`, `test-mongo`, `counter-postgres`) hold
+  the default ports; stop them with `docker stop tfserving test-mongo counter-postgres`.
   The same works for `MONGO_PORT` and `POSTGRES_PORT`. For the API itself, set `API_PORT` (and `PORT` for
   `make call`), e.g. `make run API_PORT=5055` and `make call PORT=5055`. On macOS, port 5000 is often taken
   by AirPlay Receiver.
 - **Database schema**: the table is created only when the PostgreSQL container starts with an empty data
-  directory. With an existing database, apply `db/postgres/001_create_object_counts.sql` yourself.
+  volume. After changing `db/postgres/`, run `make services-reset` (or `docker compose down -v` for
+  `make up`), or apply the SQL to the existing database yourself.

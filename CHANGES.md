@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 13 | [Docker Compose for the whole stack; verified model download](#13-docker-compose-for-the-whole-stack-verified-model-download) | 4 (setup, security) | *pending* |
+| 14 | [`make services` runs on Compose; TF Serving warm-up](#14-make-services-runs-on-compose-tf-serving-warm-up) | 4 (setup) | *pending* |
+| 13 | [Docker Compose for the whole stack; verified model download](#13-docker-compose-for-the-whole-stack-verified-model-download) | 4 (setup, security) | `e4b87ac` |
 | 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | `4cd3752` |
 | 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | `1380043` |
 | 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | `1c650a3` |
@@ -20,6 +21,76 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 14. `make services` runs on Compose; TF Serving warm-up
+
+**Problems.**
+1. **The services were defined twice.** `make services` started TF Serving, MongoDB and PostgreSQL
+   with its own `docker run` commands, and `compose.yaml` defined them again. The two had already
+   drifted apart:
+
+   | | `make services` | `compose.yaml` |
+   |---|---|---|
+   | Images | `tensorflow/serving` and `mongo:latest`, unpinned | pinned 2.21.0, 9.0, 17 |
+   | Stored totals | lost when the containers stop (`--rm`) | kept in volumes |
+   | Readiness | MongoDB and PostgreSQL only | health checks on all services |
+   | Published on | all interfaces (`0.0.0.0`) | `127.0.0.1` only |
+
+2. **The first prediction could time out.** A freshly started TF Serving took about 8 s to answer its
+   first prediction and 0.7 s after that. With the CPU busy (three TF Serving containers running), the
+   first request through `make up` took more than the API's 10 s `TFS_TIMEOUT` and got `502`. The
+   health check only tested that the REST port was open, which happens before that warm-up.
+
+**Change.**
+- **`compose.dev.yaml`** (new): an overlay that publishes `tfserving`, `mongo` and `postgres` on
+  `127.0.0.1` at `TFS_PORT` (8501), `MONGO_PORT` (27017) and `POSTGRES_PORT` (5433).
+- **Makefile:** `services-up`, `tfserving-up`, `mongo-up` and `postgres-up` now run
+  `docker compose -p object-counter-dev -f compose.yaml -f compose.dev.yaml up -d --wait <services>`;
+  the `-down` targets stop them. New `services-reset` deletes their stored totals. About 40 lines of
+  `docker run` commands, the readiness loops, the container-name and image variables, `NUM_CORES`,
+  `MODEL_NAME` and the `make model` target are gone. `POSTGRES_DSN` is built from `POSTGRES_PASSWORD`
+  and `POSTGRES_PORT`.
+- **The model volume has a fixed name**, `object-counter-model`, so `make up` and `make services`
+  share one download.
+- **TF Serving warm-up health check** (`scripts/tfserving-healthcheck.sh`): the service is healthy
+  once a 1×1-pixel prediction returns `200`. The image has no curl, wget or Python, so the script
+  speaks HTTP from bash. During start-up it runs every 2 s for up to 3 minutes, then every 30 s.
+
+**Decisions.**
+- **A separate Compose project for development** (`object-counter-dev`). The services keep their
+  own containers and volumes, so `make services` and `make up` can run together and development
+  totals never mix with the full stack's.
+- **Warm-up in the health check, not a longer timeout.** Raising `TFS_TIMEOUT` would hide real hangs
+  for every request to fix a one-time cost. The 1×1 prediction pays that cost before anything
+  depends on TF Serving, and later checks take milliseconds.
+- **`NUM_CORES` dropped.** It set `OMP_NUM_THREADS` and `TENSORFLOW_INTRA_OP_PARALLELISM` to the CPU
+  count, which is TensorFlow's default anyway.
+
+**Verification.**
+- Both Compose configurations validate.
+- On spare ports (`TFS_PORT=18501 MONGO_PORT=27018 POSTGRES_PORT=15433`, because the containers
+  started by the previous Makefile held the defaults): `make services` downloaded the model and
+  reported all three healthy in 27 s, published on `127.0.0.1` only.
+- `make test-integration`: 10 passed against them.
+- `make run-prod` with `COUNT_REPO=mongo` and with `COUNT_REPO=postgres`: two requests count 1 then 2
+  cats in each.
+- `make up` ran at the same time as `make services` without conflicts.
+- Warm-up: before, the first request after restarting TF Serving took 7.9 s, and 502 when the CPU
+  was busy. After, 0.39 s through `make up` and 0.46 s through `make run-prod`. The health check
+  exits 1 for a model that does not exist and 0 for the real one.
+- `make services-down` then `make services`: the PostgreSQL totals are still there.
+  `make services-reset` deletes them.
+- `make test`: 142 passed.
+
+**Migration.** The containers started by the previous Makefile (`tfserving`, `test-mongo`,
+`counter-postgres`) hold ports 8501, 27017 and 5433, so `make services` on the default ports fails
+until they are stopped: `docker stop tfserving test-mongo counter-postgres` (they were started with
+`--rm`, so their stored totals are deleted). `tmp/model` is no longer used; `make clean-all` removes it.
+
+**Files.** `compose.dev.yaml` (new), `scripts/tfserving-healthcheck.sh` (new), `compose.yaml`,
+`Makefile`, `README.md`
 
 ---
 
