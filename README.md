@@ -7,9 +7,7 @@ objects in the image, counts the ones scoring at or above the threshold, grouped
 `cup`), and returns those counts together with the running totals of every object counted so far.
 
 Changes made to the supplied code, with the reasoning and verification for each, are listed in
-[CHANGES.md](CHANGES.md). The review of the supplied code, with the improvements still proposed, is in
-[docs/REVIEW.md](docs/REVIEW.md) (Task 3), and the changes needed to use several internally trained
-models are described in [docs/PRIVATE_MODELS.md](docs/PRIVATE_MODELS.md) (Task 5).
+[CHANGES.md](CHANGES.md).
 
 ## Architecture
 

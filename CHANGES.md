@@ -7,8 +7,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 18 | [End-to-end tests through the API](#18-end-to-end-tests-through-the-api) | 6a | *pending* |
-| 17 | [Code review and private-models design](#17-code-review-and-private-models-design) | 3, 5 | *pending* |
+| 17 | [End-to-end tests through the API](#17-end-to-end-tests-through-the-api) | 6a | `b7dc060` |
 | 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
 | 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | `23dd548` |
 | 14 | [`make services` runs on Compose; TF Serving warm-up](#14-make-services-runs-on-compose-tf-serving-warm-up) | 4 (setup) | `4851975` |
@@ -28,7 +27,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 ---
 
-## 18. End-to-end tests through the API
+## 17. End-to-end tests through the API
 
 **Problem.** The unit tests replace the model and the database with fakes, and the integration tests
 cover the database adapters on their own. Nothing tested the whole path, HTTP request to API to TF
@@ -48,8 +47,7 @@ Serving with the real model to the database and back, except running it by hand.
   `pytest -m e2e`; `make test-e2e COUNT_REPO=postgres` runs the same tests with the totals in PostgreSQL.
   `E2E_BASE_URL` points the tests at another deployment.
 - **`pytest.ini`**: `pytest` on its own still runs only the unit tests; the `e2e` marker is registered.
-- **README**: new step 5 and a row in the Tasks table. **`docs/REVIEW.md`**: the missing end-to-end
-  test moves from the open findings to the fixed ones.
+- **README**: new step 5 and a row in the Tasks table.
 
 **Decisions.**
 - **Expected counts come from the pinned model.** The model is checked by SHA-256 on download, so its
@@ -69,35 +67,7 @@ Serving with the real model to the database and back, except running it by hand.
   every test fails with "cannot reach the API ... Start the stack with `make up`".
 - `make test`: 142 passed; the e2e tests are deselected.
 
-**Files.** `tests/e2e/test_api.py` (new), `Makefile`, `pytest.ini`, `README.md`, `docs/REVIEW.md`
-
----
-
-## 17. Code review and private-models design
-
-**Task.** Review the supplied code and propose improvements (Task 3), and describe the setup changes
-needed to use several internally trained models (Task 5).
-
-**Change.**
-- **`docs/REVIEW.md`**: the findings from reviewing and running the supplied code, grouped by area.
-  Each fixed finding points to the change above that fixed it. The open findings are listed with
-  their impact, a proposal and an effort estimate, followed by a proposed order.
-- **`docs/PRIVATE_MODELS.md`**: private, versioned model storage with credentials from the
-  environment; a committed manifest describing every model; TF Serving serving several models from
-  one configuration file, with version labels for rollout and rollback; a model parameter in the API;
-  totals stored per model; development and CI without access to the models; and the file-by-file
-  changes.
-- **README** links both documents.
-
-**Verification.**
-- Every change number cited in `docs/REVIEW.md` was checked against this file, and every open finding
-  against the current code.
-- The TF Serving details in `docs/PRIVATE_MODELS.md` (`--model_config_file`, `model_version_policy`,
-  `version_labels` and their restriction to loaded versions, `--model_config_file_poll_wait_seconds`,
-  the predict, status and metadata URLs, and the `b64` input encoding) were checked against TF
-  Serving's own documentation (`serving_config.md` and `api_rest.md`).
-
-**Files.** `docs/REVIEW.md` (new), `docs/PRIVATE_MODELS.md` (new), `README.md`
+**Files.** `tests/e2e/test_api.py` (new), `Makefile`, `pytest.ini`, `README.md`
 
 ---
 
