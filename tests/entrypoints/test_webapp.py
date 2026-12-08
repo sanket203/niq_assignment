@@ -201,3 +201,17 @@ def test_image_with_too_many_pixels_is_rejected_with_400(client, width, height):
 
     assert response.status_code == 400
     assert 'too many pixels' in response.get_json()['error']
+
+
+@pytest.mark.parametrize('mode, fmt', [('L', 'JPEG'), ('RGBA', 'PNG'), ('P', 'PNG')])
+def test_non_rgb_upload_works_with_debug_images_on(client, monkeypatch, tmp_path, mode, fmt):
+    from PIL import Image
+    monkeypatch.chdir(tmp_path)  # debug images go to ./tmp/debug
+    upload = io.BytesIO()
+    Image.open(image_file('cat.jpg')[0]).convert(mode).save(upload, fmt)
+    upload.seek(0)
+
+    response = post(make_client(monkeypatch, DEBUG='true'), '/object-count', file=(upload, f'cat.{fmt.lower()}'))
+
+    assert response.status_code == 200
+    assert len(list((tmp_path / 'tmp' / 'debug').iterdir())) == 2

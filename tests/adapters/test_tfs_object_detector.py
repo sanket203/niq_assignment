@@ -1,9 +1,11 @@
 """Unit tests for TFSObjectDetector's HTTP handling. requests.post is replaced, so no server is needed."""
+import json
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 import requests
+from PIL import Image
 
 from counter.adapters import object_detector
 from counter.adapters.object_detector import TFSObjectDetector
@@ -100,3 +102,31 @@ def test_reply_without_predictions_raises_detector_error(post, response):
 
     with pytest.raises(ObjectDetectorError, match="reply without predictions"):
         detect()
+
+
+def image_in_mode(mode, fmt):
+    data = BytesIO()
+    Image.open(CAT_IMAGE).convert(mode).save(data, fmt)
+    data.seek(0)
+    return data
+
+
+@pytest.mark.parametrize('mode, fmt', [('RGB', 'JPEG'), ('L', 'JPEG'), ('RGBA', 'PNG'), ('LA', 'PNG'),
+                                       ('P', 'PNG'), ('1', 'PNG'), ('CMYK', 'JPEG'), ('I;16', 'PNG')])
+def test_any_image_mode_is_sent_as_height_width_3_pixels(post, mode, fmt):
+    detector = TFSObjectDetector('tfs.example', 8501, 'model')
+
+    detector.predict(image_in_mode(mode, fmt))
+
+    instances = json.loads(post.calls[0][1]['data'])['instances']
+    pixels = instances[0]
+    assert (len(instances), len(pixels), len(pixels[0]), len(pixels[0][0])) == (1, 361, 640, 3)
+    assert all(0 <= value <= 255 for value in pixels[180][320])
+
+
+def test_rgb_pixels_are_sent_unchanged(post):
+    TFSObjectDetector('tfs.example', 8501, 'model').predict(BytesIO(CAT_IMAGE.read_bytes()))
+
+    sent = json.loads(post.calls[0][1]['data'])['instances'][0]
+    with Image.open(CAT_IMAGE) as original:
+        assert tuple(sent[100][200]) == original.getpixel((200, 100))

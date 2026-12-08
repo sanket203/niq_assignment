@@ -21,3 +21,14 @@ def test_writes_annotated_jpeg_under_tmp_debug_and_rewinds_the_image(tmp_path, m
         assert written.format == 'JPEG'
         assert written.size == original.size
     assert image.tell() == 0
+
+
+def test_transparent_png_is_saved_as_jpeg(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    image = BytesIO()
+    Image.open(CAT_IMAGE).convert('RGBA').save(image, 'PNG')
+
+    PillowDebugImageWriter().write(image, [], 'transparent.jpg')
+
+    with Image.open(tmp_path / 'tmp' / 'debug' / 'transparent.jpg') as written:
+        assert (written.format, written.mode) == ('JPEG', 'RGB')

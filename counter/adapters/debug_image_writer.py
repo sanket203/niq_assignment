@@ -2,6 +2,7 @@ from typing import BinaryIO, List
 
 from PIL import Image
 
+from counter.adapters.images import to_rgb
 from counter.debug import draw
 from counter.domain.models import Prediction
 from counter.domain.ports import DebugImageWriter
@@ -20,5 +21,5 @@ class PillowDebugImageWriter(DebugImageWriter):
         In: image file object, predictions to draw, file name. Out: none; leaves the image rewound.
         """
         image.seek(0)
-        draw(predictions, Image.open(image), name)
+        draw(predictions, to_rgb(Image.open(image)), name)  # RGB: JPEG cannot store transparency
         image.seek(0)

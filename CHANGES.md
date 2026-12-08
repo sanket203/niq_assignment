@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | *pending* |
+| 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | *pending* |
+| 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | `1380043` |
 | 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | `1c650a3` |
 | 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | `a609070` |
 | 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | `919b55f` |
@@ -18,6 +19,76 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 12. Accept any image mode; 20× faster pixel conversion
+
+**Problems.**
+1. **Only RGB images worked with the real model.** `TFSObjectDetector` turned the image into pixels
+   with `np.array(image.getdata()).reshape((height, width, 3))`, which assumes three values per
+   pixel. Every other mode crashed with `ValueError: cannot reshape array`. Tested on `cat.jpg`
+   saved in 9 modes: only RGB worked; greyscale (`L`), black and white (`1`), palette (`P`, with and
+   without transparency), `RGBA`, `LA`, `CMYK` and 16-bit greyscale (`I;16`) all failed. PNGs with
+   transparency and greyscale JPEGs are common uploads.
+2. **The conversion was slow.** `getdata()` builds a Python tuple per pixel before numpy sees them:
+   124 ms for `cat.jpg` (640×361) and 200 ms for `food.jpg`, on every request.
+3. **Debug images crashed on transparent images** (`OSError: cannot write mode RGBA as JPEG`). Until
+   problem 1 was fixed this only showed with the fake detector; with it fixed, a transparent PNG in
+   dev would have got past the model and then crashed here.
+
+**Change.**
+- **New helper `to_rgb`** (`counter/adapters/images.py`) returns any Pillow image as 8-bit RGB:
+  - RGB images are returned as they are;
+  - transparent images (`RGBA`, `LA`, `PA`, or a palette with a transparent colour) are laid over a
+    white background, then converted;
+  - 16- and 32-bit greyscale is scaled to 8 bits first, because a plain conversion clips every value
+    above 255 to white;
+  - every other mode uses Pillow's `convert('RGB')`.
+- **`TFSObjectDetector`** decodes with `np.asarray(to_rgb(image), dtype=np.uint8)`, which builds the
+  array from Pillow's buffer in one step, and closes the image afterwards.
+- **`PillowDebugImageWriter`** draws on `to_rgb(image)`, so transparent images are saved as JPEG.
+
+**Decisions.**
+- **Transparent areas become white, not black.** Dropping the alpha channel would expose whatever
+  colour the transparent pixels happen to store, usually black. White matches how the image looks
+  in a browser or document, which is what the user meant to send.
+- **Conversion stays in the adapters.** What the model needs (8-bit RGB, height × width × 3) is a
+  property of this model, not of the domain. `to_rgb` is in its own module because both
+  Pillow-based adapters need it.
+- **RGB input is unchanged.** For the three sample images, the new arrays are identical to the old
+  ones (same shape, type and every pixel value), so predictions for RGB images do not change.
+
+**Verification.**
+- Before and after, measured on the same machine:
+
+  | | Before | After |
+  |---|---|---|
+  | Image modes that work (of 9) | 1 | 9 |
+  | `cat.jpg` conversion | 124 ms | 6 ms |
+  | `food.jpg` conversion | 200 ms | 11 ms |
+
+- `tests/adapters/test_images.py` (new, 14 tests): RGB returned as is; `L`, `1`, `CMYK`, `RGBA`, `LA`
+  and palette images give the right RGB colour; transparent pixels become white and half-transparent
+  ones are blended; a transparent palette colour becomes white; 16-bit values 0, 32768 and 65535
+  become 0, 128 and 255.
+- `tests/adapters/test_tfs_object_detector.py`: 8 image modes are sent to TF Serving as 1 × 361 ×
+  640 × 3 values between 0 and 255; RGB pixel values are sent unchanged.
+- `tests/adapters/test_debug_image_writer.py`: a transparent PNG is saved as an RGB JPEG.
+- `tests/entrypoints/test_webapp.py`: greyscale JPEG, transparent PNG and palette PNG uploads return
+  200 with debug images on, and both debug images are written.
+- 11 of the new tests fail against the previous code. `make test`: 142 passed.
+- Against TF Serving with the CLI: `cat.jpg` saved as RGBA PNG, palette PNG and CMYK JPEG gives the
+  same counts as the original (1 cat, 1 car). The greyscale version gives 1 cat and 2 cars, because the
+  colour information is gone, not because of the conversion. The previous code crashed on all four.
+
+**Not changed.** EXIF orientation is not applied, so a phone photo stored sideways is sent to the
+model sideways. The image is still sent to TF Serving as a JSON list of pixel values.
+
+**Files.** `counter/adapters/images.py` (new), `counter/adapters/object_detector.py`,
+`counter/adapters/debug_image_writer.py`, `tests/adapters/test_images.py` (new),
+`tests/adapters/test_tfs_object_detector.py`, `tests/adapters/test_debug_image_writer.py`,
+`tests/entrypoints/test_webapp.py`, `README.md`
 
 ---
 

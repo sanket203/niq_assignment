@@ -166,7 +166,7 @@ Both endpoints take the same multipart form fields:
 
 | Field | Required | Description |
 |---|---|---|
-| `file` | yes | The image to analyse (JPEG, RGB). |
+| `file` | yes | The image to analyse, in any format Pillow reads (JPEG, PNG, ...). Greyscale, palette, CMYK and 16-bit images are converted to RGB, and transparent areas become white. |
 | `threshold` | no | Minimum confidence score, between 0 and 1 inclusive. Defaults to `0.5`. Predictions scoring at or above it are kept. |
 
 Invalid requests get a `400` with a JSON error, for example:

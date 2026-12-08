@@ -5,6 +5,7 @@ import numpy as np
 import requests
 from PIL import Image
 
+from counter.adapters.images import to_rgb
 from counter.domain.models import Prediction, Box
 from counter.domain.ports import ObjectDetector, ObjectDetectorError
 
@@ -82,13 +83,15 @@ class TFSObjectDetector(ObjectDetector):
 
     @staticmethod
     def __to_np_array(image: BinaryIO):
-        """Decode the image into a height x width x 3 array of pixels.
+        """Decode the image into a height x width x 3 array of 8-bit RGB pixels, the model's input.
 
-        In: image file object. Out: uint8 numpy array (fails for non-RGB images).
+        Any mode is accepted (greyscale, palette, transparent, CMYK, 16-bit); see to_rgb. The array is
+        built from Pillow's buffer in one step, not pixel by pixel.
+
+        In: image file object. Out: uint8 numpy array of shape (height, width, 3).
         """
-        image_ = Image.open(image)
-        (im_width, im_height) = image_.size
-        return np.array(image_.getdata()).reshape((im_height, im_width, 3)).astype(np.uint8)
+        with Image.open(image) as opened:
+            return np.asarray(to_rgb(opened), dtype=np.uint8)
 
     def __raw_predictions_to_domain(self, raw_predictions: dict) -> List[Prediction]:
         """Turn TF Serving's raw output into Predictions (its boxes come as [ymin, xmin, ymax, xmax]).
