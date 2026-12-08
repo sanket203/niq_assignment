@@ -15,9 +15,7 @@ VENV_BIN    := $(VENV)/bin
 export PYTHONPATH := .
 
 MODEL_NAME    ?= ssd_mobilenet_v2
-MODEL_URL     ?= http://download.tensorflow.org/models/object_detection/ssd_mobilenet_v2_coco_2018_03_29.tar.gz
 MODEL_DIR     := tmp/model
-MODEL_ARCHIVE := tmp/model.tar.gz
 MODEL_FILE    := $(MODEL_DIR)/$(MODEL_NAME)/1/saved_model.pb
 
 TFS_CONTAINER   ?= tfserving
@@ -50,7 +48,7 @@ PORT      ?= 5000
 
 .DEFAULT_GOAL := help
 .PHONY: help install test test-integration run run-prod model services services-up services-down \
-	tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all
+	tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all up down
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -91,13 +89,17 @@ call: ## Send an image to the running API (IMAGE=..., THRESHOLD=..., ENDPOINT=ob
 
 model: $(MODEL_FILE) ## Download the SSD MobileNet v2 (COCO) model into tmp/model
 
+# Downloads over HTTPS and checks the SHA-256 (same script as the `model` service in compose.yaml).
 $(MODEL_FILE):
-	@mkdir -p $(MODEL_DIR)/$(MODEL_NAME)/1
-	curl -fL -o $(MODEL_ARCHIVE) $(MODEL_URL)
-	tar -xzf $(MODEL_ARCHIVE) -C $(MODEL_DIR)
-	mv $(MODEL_DIR)/ssd_mobilenet_v2_coco_2018_03_29/saved_model/saved_model.pb $(MODEL_FILE)
-	rm -rf $(MODEL_ARCHIVE) $(MODEL_DIR)/ssd_mobilenet_v2_coco_2018_03_29
-	chmod -R a+rX $(MODEL_DIR)
+	sh scripts/download-model.sh $(MODEL_DIR) $(MODEL_NAME)
+
+# ---- Everything in Docker (compose.yaml) ----
+
+up: ## Build and start the whole stack in Docker; API on http://localhost:8080 (API_PORT, COUNT_REPO, DEBUG)
+	docker compose up -d --build --wait
+
+down: ## Stop the Docker stack (keeps the model and stored totals; `docker compose down -v` deletes them)
+	docker compose down
 
 # ---- Docker services ----
 

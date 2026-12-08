@@ -49,6 +49,10 @@ Class IDs are mapped to names using `counter/adapters/mscoco_label_map.json`.
 - **Docker**, only needed to run against the real services (`ENV=prod`)
 - **curl**, to download the model and call the API
 
+To run the whole application with the real model, **Docker with Compose is enough**: no Python, Make
+or bash needed, so this also works on Windows without WSL. See
+[Running everything in Docker](#running-everything-in-docker).
+
 ## Quick start
 
 All tasks are run through the `Makefile`. Run `make help` to list them.
@@ -63,6 +67,45 @@ In another terminal:
 ```bash
 make call IMAGE=resources/images/cat.jpg THRESHOLD=0.9
 ```
+
+## Running everything in Docker
+
+`compose.yaml` runs the API with the real model, MongoDB and PostgreSQL:
+
+```bash
+docker compose up -d --build --wait     # or: make up
+curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:8080/object-count
+docker compose down                     # or: make down
+```
+
+The first start downloads the model (180 MB, over HTTPS, checksum verified) into a Docker volume and
+takes about a minute; later starts reuse it. `make call PORT=8080 ...` also works against it.
+
+| Service | What it runs |
+|---|---|
+| `api` | The API, built from the `Dockerfile` and served by gunicorn (2 workers × 4 threads), as an unprivileged user. Published on **127.0.0.1:8080** only. |
+| `model` | Downloads the model into the `model` volume if it is missing, then exits. |
+| `tfserving` | `tensorflow/serving:2.21.0` with the model. |
+| `mongo` | `mongo:9.0`, data in the `mongo-data` volume. |
+| `postgres` | `postgres:17`, table created from `db/postgres/`, data in the `postgres-data` volume. |
+
+Only the API is published. TF Serving and the databases are reachable from the `api` container
+only, so the stack does not clash with services already running on this machine (including the
+containers started by `make services`). The API starts once TF Serving and both databases report healthy.
+
+Settings, from the shell or a `.env` file next to `compose.yaml`:
+
+```bash
+COUNT_REPO=postgres docker compose up -d --wait   # store totals in PostgreSQL (default: mongo)
+API_PORT=9000 docker compose up -d --wait         # publish the API on another port (default: 8080)
+DEBUG=true docker compose up -d --wait            # write debug images inside the api container
+```
+
+`MAX_UPLOAD_MB` and `TFS_TIMEOUT` are passed through as well. Stored totals survive
+`docker compose down`; `docker compose down -v` deletes them and the downloaded model.
+
+The `tensorflow/serving` image is published for amd64 (Intel) only. On Apple Silicon, Docker runs it
+under emulation; this has not been tested.
 
 ## Running with the real model and database
 
@@ -80,7 +123,8 @@ make run-prod COUNT_REPO=postgres
 ```
 
 `make services`:
-- downloads the model into `tmp/model/ssd_mobilenet_v2/1/saved_model.pb`
+- downloads the model into `tmp/model/ssd_mobilenet_v2/1/saved_model.pb` over HTTPS and checks its
+  SHA-256 (`scripts/download-model.sh`)
 - starts `tensorflow/serving` on port 8501
 - starts `mongo:latest` on port 27017
 - starts `postgres:17` on port **5433** (not 5432, to avoid clashing with a locally installed
@@ -110,7 +154,8 @@ schema, so they never touch the application's data.
 | `make run` | Run the API with fakes (`ENV=dev`). |
 | `make run-prod` | Run the API against TensorFlow Serving, storing totals in `COUNT_REPO` (`mongo` or `postgres`). |
 | `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
-| `make model` | Download the model into `tmp/model`. |
+| `make model` | Download the model into `tmp/model` (HTTPS, SHA-256 checked; skipped if present). |
+| `make up` / `make down` | Start / stop the whole stack in Docker (`compose.yaml`); API on port 8080. |
 | `make services` / `make services-up` | Start TensorFlow Serving, MongoDB and PostgreSQL in Docker. |
 | `make services-down` | Stop all three containers. |
 | `make tfserving-up` / `make tfserving-down` | Start / stop only TensorFlow Serving. |

@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | *pending* |
+| 13 | [Docker Compose for the whole stack; verified model download](#13-docker-compose-for-the-whole-stack-verified-model-download) | 4 (setup, security) | *pending* |
+| 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | `4cd3752` |
 | 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | `1380043` |
 | 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | `1c650a3` |
 | 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | `a609070` |
@@ -19,6 +20,83 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 13. Docker Compose for the whole stack; verified model download
+
+**Problems.**
+1. **Running with the real model took several tools and steps.** Python 3.10+, Make, bash, Docker
+   and curl, then `make services` and `make run-prod` in two terminals. On Windows, Make and bash
+   need WSL or Git Bash.
+2. **The API only ran on Flask's development server**, which warns against production use.
+3. **The model was downloaded over plain HTTP with no checksum.** `download.tensorflow.org` has no
+   valid HTTPS certificate (curl: "no alternative certificate subject name matches"), so the archive
+   could be altered in transit without anyone noticing.
+
+**Change.**
+- **`compose.yaml`** with five services:
+  - `model`: runs the download script into a `model` volume, then exits;
+  - `tfserving`: `tensorflow/serving:2.21.0`, starts after the download succeeded;
+  - `mongo`: `mongo:9.0`, data in a volume;
+  - `postgres`: `postgres:17`, table created from `db/postgres/`, data in a volume;
+  - `api`: built from the new `Dockerfile`, starts once TF Serving and both databases are healthy.
+
+  Every service has a health check, so `docker compose up --wait` returns only when the API answers.
+  Settings: `API_PORT` (default 8080), `COUNT_REPO` (default `mongo`), `DEBUG` (default `false`),
+  `MAX_UPLOAD_MB`, `TFS_TIMEOUT`.
+- **`Dockerfile`** for the API: `python:3.11-slim`, dependencies from `requirements.txt`, the
+  `counter/` package only (`.dockerignore`), run as an unprivileged user, served by **gunicorn**
+  (2 workers × 4 threads, 60 s worker timeout). `gunicorn==27.0.1` is added to `requirements.txt`.
+- **`scripts/download-model.sh`**, used by both `make model` and the `model` service: downloads the
+  same archive over **HTTPS** from `storage.googleapis.com/download.tensorflow.org/...` (the Cloud
+  Storage bucket behind `download.tensorflow.org`), checks its **SHA-256**, and does nothing if the
+  model is already there. The Makefile's own download steps and `MODEL_URL` are replaced by it.
+- **`make up` / `make down`** wrap `docker compose up -d --build --wait` and `docker compose down`.
+
+**Decisions.**
+- **Only the API is published, and only on `127.0.0.1`.** TF Serving and the databases are reachable
+  from the `api` container only. Nothing outside the machine can reach the stack, and it runs next to
+  the `make services` containers (ports 8501, 27017, 5433) without clashing.
+- **Port 8080, not 5000.** On macOS, port 5000 is usually taken by AirPlay Receiver.
+- **Pinned image versions**, the ones the stack was tested with (TF Serving 2.21.0, MongoDB 9.0,
+  PostgreSQL 17), so a new `latest` cannot change behaviour.
+- **gunicorn without `--preload`.** Each worker builds its own app after the fork, so the MongoDB
+  client and the PostgreSQL pool are never shared across `fork()` (see change 8).
+- **The model in a named volume, not `tmp/model`.** A bind mount would leave root-owned files in the
+  working copy on Linux. The cost is one extra 180 MB download the first time.
+- **The checksum is of the downloaded archive.** Over HTTP and HTTPS the archive is byte-for-byte the
+  same (SHA-256 `b9380178…`), and the `saved_model.pb` inside matches the one already in use.
+- **The PostgreSQL password** is the same throwaway local value as in the Makefile, overridable with
+  `POSTGRES_PASSWORD`; the database is not published outside the Docker network.
+
+**Verification.**
+- `docker compose config` validates the file. A first `docker compose up -d --build --wait`
+  (model download included) took 76 seconds; all services healthy.
+- `POST /object-count` twice counts 1 then 2 cats; `POST /predictions` returns the real model's
+  boxes; an invalid threshold gets `400`.
+- Ports: only `127.0.0.1:<API_PORT>` is published; the API does not answer on the machine's LAN
+  address. gunicorn runs as user `app`.
+- Totals survive restarting the `api` and `mongo` containers (3 cats after the third request).
+- `COUNT_REPO=postgres`: two requests add up to 2 bowls, 2 cups and 6 dining tables, matching the
+  `object_counts` table.
+- `DEBUG=true`: both debug images are written in the `api` container.
+- Stopping `tfserving` gives `502` with the reason in the `api` log.
+- A second start logs "Model already present" and does not download again.
+- `make up`, a request on port 8080, and `make down` work. The containers started by `make services`
+  kept running throughout.
+- Download script: a fresh download gives the `saved_model.pb` already in use (SHA-256 `41ab77e1…`);
+  a second run skips; a wrong expected checksum stops with "Checksum mismatch" and leaves nothing
+  behind. `make model` with the model present does nothing.
+- `make test`: 142 passed.
+
+**Not changed.** `make services` still starts `tensorflow/serving` and `mongo:latest` without a
+version, and with `--rm`, so its totals are lost when the containers stop. The `tensorflow/serving`
+image is amd64 only; on Apple Silicon it runs under emulation, which was not tested. The API in
+Docker has no TLS; put it behind a reverse proxy before exposing it.
+
+**Files.** `compose.yaml`, `Dockerfile`, `.dockerignore`, `scripts/download-model.sh` (all new),
+`Makefile`, `requirements.txt`, `README.md`
 
 ---
 

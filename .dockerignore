@@ -1,0 +1,5 @@
+# Only requirements.txt and counter/ are copied into the image; keep everything else out of the build context.
+*
+!requirements.txt
+!counter/
+**/__pycache__
