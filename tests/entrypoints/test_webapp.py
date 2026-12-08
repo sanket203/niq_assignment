@@ -3,6 +3,11 @@ from pathlib import Path
 
 import pytest
 
+from flask import Flask
+
+from counter.adapters.object_detector import FakeObjectDetector
+from counter.domain.ports import ObjectDetectorError
+from counter.entrypoints import webapp
 from counter.entrypoints.webapp import create_app
 
 ENDPOINTS = ['/object-count', '/predictions']
@@ -98,3 +103,101 @@ def test_non_image_file_is_rejected(client, endpoint):
 
     assert response.status_code == 400
     assert response.get_json() == {'error': 'file is not a valid image'}
+
+
+def make_client(monkeypatch, **env):
+    """A test client for an app created with extra environment variables."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    app = create_app()
+    app.config['TESTING'] = True
+    return app.test_client()
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+def test_upload_over_the_limit_is_rejected_with_413(client, monkeypatch, endpoint):
+    small_client = make_client(monkeypatch, MAX_UPLOAD_MB='0.05')  # about 52 KB; boy.jpg is 88 KB
+
+    response = post(small_client, endpoint, threshold='0.5', file=image_file('boy.jpg'))
+
+    assert response.status_code == 413
+    assert 'error' in response.get_json()
+
+
+def test_upload_limit_defaults_to_10_mb(client):
+    assert client.application.config['MAX_CONTENT_LENGTH'] == 10 * 1024 * 1024
+
+
+def test_upload_under_the_limit_is_accepted(client, monkeypatch):
+    response = post(make_client(monkeypatch, MAX_UPLOAD_MB='1'), '/predictions', file=image_file('boy.jpg'))
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize('value', ['abc', '0', '-1', 'nan'])
+def test_invalid_upload_limit_stops_startup(client, monkeypatch, value):
+    monkeypatch.setenv('MAX_UPLOAD_MB', value)
+
+    with pytest.raises(ValueError, match="MAX_UPLOAD_MB must be a positive number"):
+        create_app()
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+def test_detector_failure_returns_502_without_internal_details(client, monkeypatch, endpoint):
+    def failing_predict(self, image):
+        raise ObjectDetectorError("cannot reach TF Serving at http://10.0.0.7:8501/v1/models/x:predict")
+    monkeypatch.setattr(FakeObjectDetector, 'predict', failing_predict)
+
+    response = post(make_client(monkeypatch), endpoint, threshold='0.5', file=image_file())
+
+    assert response.status_code == 502
+    assert response.get_json() == {'error': 'the object detector is unavailable, try again later'}
+
+
+@pytest.fixture
+def flask_run(monkeypatch):
+    """Capture the arguments of Flask.run instead of starting a server."""
+    calls = []
+    monkeypatch.setattr(Flask, 'run', lambda self, *args, **kwargs: calls.append((self, args, kwargs)))
+    for name in ('API_HOST', 'API_PORT', 'FLASK_DEBUG'):
+        monkeypatch.delenv(name, raising=False)
+    return calls
+
+
+def test_server_listens_on_localhost_without_debugger_by_default(client, flask_run):
+    webapp.run()
+
+    app, args, kwargs = flask_run[0]
+    assert args == ()
+    assert kwargs == {'host': '127.0.0.1', 'port': 5000}  # no debug=True
+    assert app.debug is False
+
+
+def test_server_address_can_be_overridden(client, monkeypatch, flask_run):
+    monkeypatch.setenv('API_HOST', '0.0.0.0')
+    monkeypatch.setenv('API_PORT', '8080')
+
+    webapp.run()
+
+    assert flask_run[0][2] == {'host': '0.0.0.0', 'port': 8080}
+
+
+def png_declaring(width, height):
+    """A tiny PNG file that declares a width x height image (all black, so it compresses to a few KB)."""
+    from PIL import Image
+    limit, Image.MAX_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS, None  # allow creating it
+    try:
+        data = io.BytesIO()
+        Image.new('1', (width, height)).save(data, 'PNG')
+    finally:
+        Image.MAX_IMAGE_PIXELS = limit
+    return io.BytesIO(data.getvalue()), 'huge.png'
+
+
+@pytest.mark.parametrize('width, height', [(10000, 10000),   # 100 M pixels: Pillow only warns
+                                           (20000, 10000)])  # 200 M pixels: Pillow refuses
+def test_image_with_too_many_pixels_is_rejected_with_400(client, width, height):
+    response = post(client, '/predictions', threshold='0.5', file=png_declaring(width, height))
+
+    assert response.status_code == 400
+    assert 'too many pixels' in response.get_json()['error']

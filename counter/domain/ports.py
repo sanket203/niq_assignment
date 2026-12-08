@@ -4,6 +4,14 @@ from typing import BinaryIO, List, Dict
 from counter.domain.models import Prediction, ObjectCount
 
 
+class ObjectDetectorError(Exception):
+    """Raised by an ObjectDetector when the model could not be reached or gave no usable answer.
+
+    Entrypoints turn it into their own error (HTTP 502, CLI exit status 1) without knowing which
+    detector or transport failed.
+    """
+
+
 class ObjectDetector(ABC):
     """Port for object detection: the only detector API the domain depends on.
 
@@ -15,7 +23,7 @@ class ObjectDetector(ABC):
     def predict(self, image: BinaryIO) -> List[Prediction]:
         """Detect the objects in an image.
 
-        In: image file object. Out: list of Prediction, unfiltered.
+        In: image file object. Out: list of Prediction, unfiltered; ObjectDetectorError if the model fails.
         """
         raise NotImplementedError
 

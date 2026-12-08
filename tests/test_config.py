@@ -9,7 +9,7 @@ from counter.adapters.object_detector import FakeObjectDetector, TFSObjectDetect
 from counter.domain.actions import CountDetectedObjects
 
 CONFIG_VARIABLES = ["ENV", "OBJECT_DETECTOR", "COUNT_REPO", "DEBUG", "TFS_HOST", "TFS_PORT",
-                    "MODEL_NAME", "MONGO_HOST", "MONGO_PORT", "MONGO_DB", "POSTGRES_DSN"]
+                    "MODEL_NAME", "TFS_TIMEOUT", "MONGO_HOST", "MONGO_PORT", "MONGO_DB", "POSTGRES_DSN"]
 
 
 @pytest.fixture(autouse=True)
@@ -146,3 +146,25 @@ def test_actions_are_wired_with_the_debug_mode(monkeypatch, tmp_path, debug, wri
         config.get_find_action().execute(image, 0.5)
 
     assert (tmp_path / "tmp" / "debug").exists() == writes_images
+
+
+def test_tfs_timeout_defaults_to_10_seconds(monkeypatch):
+    monkeypatch.setenv("OBJECT_DETECTOR", "tfs")
+
+    assert config.get_object_detector().timeout_seconds == 10.0
+
+
+def test_tfs_timeout_can_be_set(monkeypatch):
+    monkeypatch.setenv("OBJECT_DETECTOR", "tfs")
+    monkeypatch.setenv("TFS_TIMEOUT", "2.5")
+
+    assert config.get_object_detector().timeout_seconds == 2.5
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-3", "nan"])
+def test_invalid_tfs_timeout_is_rejected(monkeypatch, value):
+    monkeypatch.setenv("OBJECT_DETECTOR", "tfs")
+    monkeypatch.setenv("TFS_TIMEOUT", value)
+
+    with pytest.raises(ValueError, match="TFS_TIMEOUT must be a positive number"):
+        config.get_object_detector()

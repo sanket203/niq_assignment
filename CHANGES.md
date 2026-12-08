@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | *pending* |
+| 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | *pending* |
+| 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | `1c650a3` |
 | 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | `a609070` |
 | 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | `919b55f` |
 | 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | `c32ad19` |
@@ -17,6 +18,89 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 11. API security: local bind, no debugger, upload limit, TF Serving timeout
+
+**Problems.**
+1. **Open to the network with the debugger on.** `python -m counter.entrypoints.webapp` (used by
+   `make run` and `make run-prod`) called `app.run('0.0.0.0', debug=True)`. The server listened on
+   every network interface, with Werkzeug's interactive debugger active. The debugger lets anyone who
+   can reach the server and get past its PIN run Python on it; Flask's documentation says never to
+   use it where others can reach it.
+2. **No upload limit.** Any request size was accepted and read into memory, and the image is then
+   expanded about 35× into JSON for TF Serving. A byte limit alone is not enough: a 24 KB PNG can
+   declare 200 million pixels. Pillow refused that one, but the API answered `500`; between about
+   89 and 179 million pixels Pillow only warns and decodes the whole image.
+3. **No timeout on TF Serving.** `requests.post` had no timeout, so a hung TF Serving held a request
+   (and a server thread) indefinitely.
+4. **No status check on TF Serving.** An error reply (for example 404 for an unknown model) was
+   parsed as if it held predictions and failed with a `KeyError`, giving a 500 with no useful message.
+
+**Change.**
+- **Server address and debugger** (`webapp.py`): new `run()` reads `API_HOST` (default
+  `127.0.0.1`) and `API_PORT` (default `5000`) and calls `app.run(host, port)` with no `debug`
+  argument. Flask's debugger is then off unless `FLASK_DEBUG=1`, which Flask itself reads.
+- **Upload limit:** `MAX_CONTENT_LENGTH` is set from `MAX_UPLOAD_MB` (default 10). Larger requests
+  get `413` with a JSON error. An invalid `MAX_UPLOAD_MB` stops startup.
+- **Pixel limit:** the shared image check (`validation.py`, used by the API and the CLI) rejects
+  images above Pillow's `MAX_IMAGE_PIXELS` (about 89 million) with "image has too many pixels",
+  before decoding them: `400` from the API, exit status 2 from the CLI.
+- **TF Serving call:** `requests.post(..., timeout=TFS_TIMEOUT)` (default 10 s, applied to the
+  connection and to the reply) followed by `raise_for_status()`. An invalid `TFS_TIMEOUT` stops
+  startup.
+- **New domain error `ObjectDetectorError`** (`counter/domain/ports.py`). `TFSObjectDetector` raises
+  it for a timeout, an unreachable server, an error status, or a reply without predictions, with a
+  message saying which. The entrypoints handle it without knowing about `requests` or TF Serving:
+  - API: `502` with `{"error": "the object detector is unavailable, try again later"}`; the details
+    go to the server log.
+  - CLI: `object detector error: <details>` on stderr, exit status 1. Change 6 had left detector
+    errors as tracebacks; this replaces that for model failures only.
+
+**Decisions.**
+- **`127.0.0.1` by default, `0.0.0.0` by choice.** A developer's API should not be reachable from the
+  café Wi-Fi. A container needs `API_HOST=0.0.0.0`, and that should be a deliberate setting.
+- **`FLASK_DEBUG` rather than our `DEBUG`.** `DEBUG` (change 10) only saves debug images and is on in
+  dev by default. The interactive debugger is far riskier, so it gets its own opt-in, using the
+  variable Flask already understands.
+- **10 MB default.** The sample images are 90–190 KB, and photos from phones are usually under
+  10 MB. Raise it with `MAX_UPLOAD_MB` if needed.
+- **One timeout value, 10 s.** CPU inference on the sample images takes well under a second; 10 s
+  leaves room for a cold model without letting requests pile up.
+- **502 with a generic message.** The failure is upstream, not in the client's request. The internal
+  URL and TF Serving's error text are logged, not returned to the client.
+- **Still a development server.** `app.run` is Flask's development server (it prints a warning).
+  Production should run the app with a WSGI server such as gunicorn; that is not part of this change.
+
+**Verification.**
+- `tests/adapters/test_tfs_object_detector.py` (new, 11 tests, `requests.post` replaced): a reply
+  is parsed, the request has the configured timeout, error statuses 400/404/500/503, a timeout, a
+  connection failure and three kinds of malformed reply each raise `ObjectDetectorError`.
+- `tests/entrypoints/test_webapp.py`: 413 for an upload over the limit on both endpoints, the 10 MB
+  default, uploads under the limit accepted, invalid `MAX_UPLOAD_MB` stops startup, small PNGs
+  declaring 100 and 200 million pixels get `400` (both fail against the previous check), a detector
+  failure gives 502 without the internal URL, and `run()` passes `127.0.0.1:5000` and no `debug`
+  (and honours `API_HOST`/`API_PORT`).
+- `tests/entrypoints/test_main.py`: a detector failure exits 1 with a one-line message.
+- `tests/test_config.py`: `TFS_TIMEOUT` default, override and invalid values.
+- Mutation checks, each fix undone in turn: no timeout fails 1 test; no status check fails 4; no
+  upload limit fails 3; restoring `'0.0.0.0'` with `debug=True` fails 2.
+- `make test`: 115 passed.
+- Against a running server on TF Serving: it listens only on `127.0.0.1` and logs `Debug mode: off`;
+  a normal request returns predictions; a 12 MB upload gets `413`; `TFS_TIMEOUT=0.001` and
+  `MODEL_NAME=no_such_model` (TF Serving answers 404) each get `502` with the reason in the log;
+  `FLASK_DEBUG=1` logs `Debugger is active!`. With the CLI, `TFS_TIMEOUT=0.05` reports "did not answer
+  within 0.05 s". A 1 ms timeout reports "cannot reach ... timed out", because requests reports a
+  timeout while sending the body as a connection error.
+
+**Also fixed.** In the README, the `MODEL_NAME` row of the environment-variable table had ended up
+below the table, outside it.
+
+**Files.** `counter/domain/ports.py`, `counter/adapters/object_detector.py`, `counter/config.py`,
+`counter/entrypoints/webapp.py`, `counter/entrypoints/main.py`, `counter/entrypoints/validation.py`,
+`tests/adapters/test_tfs_object_detector.py` (new), `tests/entrypoints/test_webapp.py`,
+`tests/entrypoints/test_main.py`, `tests/test_config.py`, `README.md`
 
 ---
 

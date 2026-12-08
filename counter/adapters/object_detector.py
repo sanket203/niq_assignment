@@ -6,7 +6,7 @@ import requests
 from PIL import Image
 
 from counter.domain.models import Prediction, Box
-from counter.domain.ports import ObjectDetector
+from counter.domain.ports import ObjectDetector, ObjectDetectorError
 
 
 class FakeObjectDetector(ObjectDetector):
@@ -35,24 +35,39 @@ class TFSObjectDetector(ObjectDetector):
     into names with the COCO label map, so only models trained on the 80 COCO classes fit as is.
     """
 
-    def __init__(self, host, port, model):
+    def __init__(self, host, port, model, timeout_seconds: float = 10.0):
         """Build the TF Serving REST URL for the model and load the COCO label map.
 
-        In: host, port, model name. Out: none.
+        In: host, port, model name, seconds to wait for the connection and for the reply. Out: none.
         """
         self.url = f"http://{host}:{port}/v1/models/{model}:predict"
+        self.timeout_seconds = timeout_seconds
         self.classes_dict = self.__build_classes_dict()
 
     def predict(self, image: BinaryIO) -> List[Prediction]:
         """Send the image to TF Serving and convert its reply into domain predictions.
 
         In: image file object. Out: list of Prediction (class, score, box), unfiltered.
+        Raises ObjectDetectorError if TF Serving is unreachable, too slow, answers with an error
+        status, or sends a reply without predictions.
         """
         np_image = self.__to_np_array(image)
-        predict_request = '{"instances" : %s}' % np.expand_dims(np_image, 0).tolist()        
+        predict_request = '{"instances" : %s}' % np.expand_dims(np_image, 0).tolist()
         print(f"Sending request to TFS...{self.url}")
-        response = requests.post(self.url, data=predict_request)
-        predictions = response.json()['predictions'][0]
+        try:
+            response = requests.post(self.url, data=predict_request, timeout=self.timeout_seconds)
+            response.raise_for_status()
+            predictions = response.json()['predictions'][0]
+        except requests.Timeout:
+            raise ObjectDetectorError(
+                f"TF Serving did not answer within {self.timeout_seconds} s ({self.url})") from None
+        except requests.HTTPError as error:
+            raise ObjectDetectorError(
+                f"TF Serving answered {response.status_code}: {response.text[:200]}") from error
+        except requests.RequestException as error:
+            raise ObjectDetectorError(f"cannot reach TF Serving at {self.url}: {error}") from error
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise ObjectDetectorError(f"TF Serving sent a reply without predictions: {error!r}") from error
         return self.__raw_predictions_to_domain(predictions)
 
     @staticmethod

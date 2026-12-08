@@ -90,3 +90,18 @@ def test_reports_configuration_error_without_traceback(capsys, monkeypatch):
     assert code == 1
     assert err.strip() == "configuration error: Unknown ENV 'staging'. Expected one of: dev, prod"
     assert out == ''
+
+
+def test_reports_detector_failure_without_traceback(capsys, monkeypatch):
+    from counter.adapters.object_detector import FakeObjectDetector
+    from counter.domain.ports import ObjectDetectorError
+
+    def failing_predict(self, image):
+        raise ObjectDetectorError("TF Serving did not answer within 10.0 s")
+    monkeypatch.setattr(FakeObjectDetector, 'predict', failing_predict)
+
+    code, out, err = run(capsys, CAT_IMAGE, '0.5')
+
+    assert code == 1
+    assert err.strip() == "object detector error: TF Serving did not answer within 10.0 s"
+    assert out == ''

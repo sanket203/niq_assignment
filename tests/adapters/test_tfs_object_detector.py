@@ -1,0 +1,102 @@
+"""Unit tests for TFSObjectDetector's HTTP handling. requests.post is replaced, so no server is needed."""
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+import requests
+
+from counter.adapters import object_detector
+from counter.adapters.object_detector import TFSObjectDetector
+from counter.domain.ports import ObjectDetectorError
+
+CAT_IMAGE = Path(__file__).parents[2] / 'resources' / 'images' / 'cat.jpg'
+
+ONE_CAT = {'predictions': [{
+    'num_detections': 1,
+    'detection_boxes': [[0.2, 0.1, 0.6, 0.5]],
+    'detection_scores': [0.98],
+    'detection_classes': [17],  # 'cat' in the COCO label map
+}]}
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body=None, text=''):
+        self.status_code = status_code
+        self.text = text
+        self._body = body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} error", response=self)
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("not JSON")
+        return self._body
+
+
+@pytest.fixture
+def post(monkeypatch):
+    """Replace requests.post in the adapter; set `post.result` to a response or an exception."""
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        if isinstance(fake_post.result, Exception):
+            raise fake_post.result
+        return fake_post.result
+
+    fake_post.calls = calls
+    fake_post.result = FakeResponse(body=ONE_CAT)
+    monkeypatch.setattr(object_detector.requests, 'post', fake_post)
+    return fake_post
+
+
+def detect(timeout_seconds=10.0):
+    detector = TFSObjectDetector('tfs.example', 8501, 'model', timeout_seconds=timeout_seconds)
+    return detector.predict(BytesIO(CAT_IMAGE.read_bytes()))
+
+
+def test_successful_reply_is_parsed(post):
+    predictions = detect()
+
+    assert [(p.class_name, p.score) for p in predictions] == [('cat', 0.98)]
+
+
+def test_request_has_a_timeout(post):
+    detect(timeout_seconds=2.5)
+
+    url, kwargs = post.calls[0]
+    assert url == 'http://tfs.example:8501/v1/models/model:predict'
+    assert kwargs['timeout'] == 2.5
+
+
+@pytest.mark.parametrize('status', [400, 404, 500, 503])
+def test_error_status_raises_detector_error(post, status):
+    post.result = FakeResponse(status_code=status, text='{"error": "model not found"}')
+
+    with pytest.raises(ObjectDetectorError, match=f"TF Serving answered {status}: .*model not found"):
+        detect()
+
+
+def test_timeout_raises_detector_error(post):
+    post.result = requests.ReadTimeout("read timed out")
+
+    with pytest.raises(ObjectDetectorError, match="did not answer within 10.0 s"):
+        detect()
+
+
+def test_connection_failure_raises_detector_error(post):
+    post.result = requests.ConnectionError("connection refused")
+
+    with pytest.raises(ObjectDetectorError, match="cannot reach TF Serving .*connection refused"):
+        detect()
+
+
+@pytest.mark.parametrize('response', [FakeResponse(body=None), FakeResponse(body={'error': 'x'}),
+                                      FakeResponse(body={'predictions': []})])
+def test_reply_without_predictions_raises_detector_error(post, response):
+    post.result = response
+
+    with pytest.raises(ObjectDetectorError, match="reply without predictions"):
+        detect()

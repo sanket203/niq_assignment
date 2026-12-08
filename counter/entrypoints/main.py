@@ -3,7 +3,7 @@
     python -m counter.entrypoints.main IMAGE THRESHOLD
 
 Invalid input exits with status 2 and a usage message (argparse convention);
-invalid configuration exits with status 1.
+invalid configuration or a failing object detector exits with status 1.
 """
 import argparse
 import sys
@@ -11,6 +11,7 @@ from io import BytesIO
 from typing import Optional, Sequence
 
 from counter import config
+from counter.domain.ports import ObjectDetectorError
 from counter.entrypoints.validation import ensure_is_image, parse_threshold
 
 
@@ -59,7 +60,7 @@ def _read_image(parser: argparse.ArgumentParser, path: str) -> BytesIO:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the CLI: parse the arguments, count the objects and print the result.
 
-    In: argument list (default sys.argv[1:]). Out: exit status, 0 ok or 1 configuration error.
+    In: argument list (default sys.argv[1:]). Out: exit status, 0 ok or 1 configuration or detector error.
     """
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -71,7 +72,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"configuration error: {error}", file=sys.stderr)
         return 1
 
-    print(count_action.execute(image, args.threshold))
+    try:
+        print(count_action.execute(image, args.threshold))
+    except ObjectDetectorError as error:
+        print(f"object detector error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

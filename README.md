@@ -149,12 +149,16 @@ The application itself reads these environment variables (see `counter/config.py
 | `COUNT_REPO` | From `ENV` (`memory`, `mongo` or `postgres`) |
 | `DEBUG` | From `ENV`: on in `dev`, off in `prod` (`true`/`false`; also `1`/`0`, `on`/`off`, `yes`/`no`) |
 | `TFS_HOST` / `TFS_PORT` | `localhost` / `8501` |
+| `MODEL_NAME` | `ssd_mobilenet_v2` |
+| `TFS_TIMEOUT` | `10` seconds to connect to TF Serving and, separately, to wait for its answer |
 | `MONGO_HOST` / `MONGO_PORT` / `MONGO_DB` | `localhost` / `27017` / `prod_counter` |
 | `POSTGRES_DSN` | None. Required when `COUNT_REPO=postgres`, e.g. `postgresql://user:password@host:5432/counter` |
+| `API_HOST` / `API_PORT` | `127.0.0.1` / `5000`: the API is reachable only from this machine. Set `API_HOST=0.0.0.0` to expose it, e.g. inside a container. |
+| `MAX_UPLOAD_MB` | `10`: larger requests get `413` |
+| `FLASK_DEBUG` | Off. `1` turns on Flask's interactive debugger. Never on a server others can reach: it lets them run code on it. |
 
 The application has no built-in database password. Outside the local Docker setup, pass
 `POSTGRES_DSN` from your secret store.
-| `MODEL_NAME` | `ssd_mobilenet_v2` |
 
 ## API
 
@@ -171,8 +175,13 @@ Invalid requests get a `400` with a JSON error, for example:
 {"error": "threshold must be between 0 and 1, got '1.5'"}
 ```
 
-A request is invalid when `file` is missing or is not an image, or when `threshold` is not a number
-between 0 and 1.
+A request is invalid when `file` is missing, is not an image, or declares more than about 89 million
+pixels (Pillow's decompression-bomb limit), or when `threshold` is not a number between 0 and 1. Other errors, also as JSON:
+
+| Status | When |
+|---|---|
+| `413` | The request is larger than `MAX_UPLOAD_MB` (10 MB by default). |
+| `502` | The model failed: TF Serving is unreachable, did not answer within `TFS_TIMEOUT`, or returned an error. The client gets a generic message; the details are in the server log. |
 
 ### `POST /object-count`
 
@@ -235,7 +244,8 @@ The detection can also be run without the API:
 
 It uses the same configuration as the API (`ENV`, `OBJECT_DETECTOR`, `COUNT_REPO`, ...) and applies the same
 checks: the threshold must be a number between 0 and 1 and the file must be a readable image. Invalid
-arguments exit with status 2 and a usage message, and invalid configuration with status 1. Run it with
+arguments exit with status 2 and a usage message; invalid configuration, or a model that cannot be
+reached or fails, exits with status 1 and a one-line message. Run it with
 `--help` to see the arguments.
 
 ## Debug images
@@ -258,6 +268,8 @@ Each request overwrites the previous request's images. `make clean` removes them
 - **`Python >= 3.10 not found`**: install a newer Python or pass `PYTHON=/path/to/python` to `make install`.
 - **Connection errors on Windows**: replace `localhost` with `127.0.0.1`, e.g. `make call HOST=127.0.0.1`.
 - **Port already in use**: change it, e.g. `make services TFS_PORT=8502` and then `make run-prod TFS_PORT=8502`.
-  The same works for `MONGO_PORT` and `POSTGRES_PORT`.
+  The same works for `MONGO_PORT` and `POSTGRES_PORT`. For the API itself, set `API_PORT` (and `PORT` for
+  `make call`), e.g. `make run API_PORT=5055` and `make call PORT=5055`. On macOS, port 5000 is often taken
+  by AirPlay Receiver.
 - **Database schema**: the table is created only when the PostgreSQL container starts with an empty data
   directory. With an existing database, apply `db/postgres/001_create_object_counts.sql` yourself.

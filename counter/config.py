@@ -30,15 +30,31 @@ ENV_DEFAULTS = {
 
 
 def _tfs_object_detector() -> TFSObjectDetector:
-    """Build a TF Serving detector from TFS_HOST, TFS_PORT and MODEL_NAME.
+    """Build a TF Serving detector from TFS_HOST, TFS_PORT, MODEL_NAME and TFS_TIMEOUT.
 
-    In: environment variables. Out: TFSObjectDetector.
+    In: environment variables. Out: TFSObjectDetector; ValueError if TFS_TIMEOUT is not a positive number.
     """
     return TFSObjectDetector(
         host=os.environ.get("TFS_HOST", "localhost"),
         port=int(os.environ.get("TFS_PORT", 8501)),
         model=os.environ.get("MODEL_NAME", "ssd_mobilenet_v2"),
+        timeout_seconds=_positive_number("TFS_TIMEOUT", 10.0),
     )
+
+
+def _positive_number(variable: str, default: float) -> float:
+    """Read a positive number from an environment variable.
+
+    In: variable name, default. Out: float > 0; ValueError naming the variable otherwise.
+    """
+    raw = os.environ.get(variable, default)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{variable} must be a positive number, got '{raw}'") from None
+    if not value > 0:  # also rejects NaN
+        raise ValueError(f"{variable} must be a positive number, got '{raw}'")
+    return value
 
 
 def _mongo_count_repo() -> CountMongoDBRepo:
