@@ -20,6 +20,7 @@ def client(monkeypatch):
     monkeypatch.setenv('ENV', 'dev')
     monkeypatch.delenv('OBJECT_DETECTOR', raising=False)
     monkeypatch.delenv('COUNT_REPO', raising=False)
+    monkeypatch.setenv('DEBUG', 'false')  # no debug images from these tests
     app = create_app()
     app.config['TESTING'] = True
     with app.test_client() as client:

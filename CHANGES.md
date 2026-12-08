@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | *pending* |
+| 10 | [Debug mode: on in dev, off in prod](#10-debug-mode-on-in-dev-off-in-prod) | 4 (improvement) | *pending* |
+| 9 | [MongoDB: one round trip per update](#9-mongodb-one-round-trip-per-update) | 4 (improvement) | `a609070` |
 | 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | `919b55f` |
 | 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | `c32ad19` |
 | 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | `b08e7be` |
@@ -16,6 +17,71 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 10. Debug mode: on in dev, off in prod
+
+**Problem.** Debug images were written on every request, in every environment. The use case checked
+`__debug__`, which is `True` unless Python runs with `-O`, and nobody runs Flask with `-O`. So in
+production every uploaded image was saved twice to `tmp/debug/`: extra disk writes on every request,
+and users' images kept on disk. The domain also imported Pillow and `counter/debug.py`, breaking the
+rule that the domain depends on no library or infrastructure, and it checked `image is not None` only
+so that unit tests passing `None` would not crash.
+
+**Change.**
+- **New port `DebugImageWriter`** (`counter/domain/ports.py`) with one method,
+  `write(image, predictions, name)`.
+- **New adapter `PillowDebugImageWriter`** (`counter/adapters/debug_image_writer.py`): opens the image
+  with Pillow, calls `counter/debug.py` to draw and save it, and rewinds the image.
+- **The use cases take an optional writer.** `FindDetectedObjects` and `CountDetectedObjects` accept
+  `debug_image_writer` (default `None`) and call it only when it is set. `counter/domain/actions.py` no
+  longer imports Pillow or `debug.py`, and the `__debug__` and `image is not None` checks are gone.
+- **New setting `DEBUG`** in `config.py`, chosen like `OBJECT_DETECTOR` and `COUNT_REPO`: `ENV=dev`
+  defaults to `true`, `ENV=prod` to `false`, and an explicit value overrides either. Accepted values:
+  `true`/`false`, `1`/`0`, `on`/`off`, `yes`/`no`, case-insensitive; anything else stops startup with
+  the list. `make run DEBUG=false` and `make run-prod DEBUG=true` pass it through.
+- **Two fixes in `debug.py`**, needed for debug mode to work outside the repo root:
+  - the font was opened as `counter/resources/arial.ttf` relative to the working directory; it is now
+    found next to `debug.py`;
+  - `os.mkdir('tmp/debug')` inside `except OSError: pass` failed silently when `tmp/` did not exist
+    (the save then crashed); it is now `os.makedirs('tmp/debug', exist_ok=True)`.
+- The API and CLI test fixtures set `DEBUG=false`, so `make test` no longer writes images into the
+  repository's `tmp/debug/`.
+
+**Decisions.**
+- **A port, not a flag inside the domain.** The domain says "if there is a debug writer, use it"; which
+  writer, and whether there is one, is decided in `config.py` like every other adapter. Another
+  implementation (for example, uploading to a bucket, or logging the predictions as JSON) is another
+  class, with no change to the use cases.
+- **Off in prod by default.** Debug images write users' uploads to disk, so production must opt in.
+- **Separate from Flask's `debug=True`.** `webapp.py` still starts Flask's development server with
+  `debug=True` when run directly. That is Flask's interactive debugger, a different and more serious
+  issue (it can run code on the server), and is not changed here.
+
+**Verification.**
+- `tests/domain/test_actions.py`: with a writer, `FindDetectedObjects` writes the image twice (all
+  predictions, then those kept, with the expected names); without one, nothing is drawn;
+  `CountDetectedObjects` passes the writer through.
+- `tests/test_config.py`: on by default in dev, off in prod, every accepted spelling overrides both
+  ways, unknown values are rejected, and an end-to-end check through `config` that `tmp/debug/` is
+  created with `DEBUG=true` and not with `DEBUG=false`.
+- `tests/adapters/test_debug_image_writer.py`: from an empty folder, writes a JPEG of the original size
+  under `tmp/debug/` and leaves the image rewound. It fails without the two `debug.py` fixes.
+- Mutation checks: making prod default to `true` fails 1 test; never calling the writer fails 3.
+- `make test`: 83 passed. The repository's `tmp/debug/` is not touched by the test run.
+- Against TF Serving with the CLI: `ENV=dev` writes both images and `ENV=dev DEBUG=false` writes none;
+  `ENV=prod` (memory and MongoDB) writes none and `ENV=prod DEBUG=true` writes them.
+
+**Not changed.** The other `debug.py` problems remain: label placement uses the text width as a
+height, transparent PNGs crash the JPEG save (now only in debug mode), and fixed file names mean
+concurrent requests overwrite each other's images. The TF Serving adapter still opens its label map
+with a path relative to the working directory, so `ENV=prod` only runs from the repository root.
+
+**Files.** `counter/domain/ports.py`, `counter/domain/actions.py`,
+`counter/adapters/debug_image_writer.py` (new), `counter/config.py`, `counter/debug.py`,
+`tests/domain/test_actions.py`, `tests/test_config.py`, `tests/adapters/test_debug_image_writer.py`
+(new), `tests/entrypoints/test_webapp.py`, `tests/entrypoints/test_main.py`, `README.md`
 
 ---
 

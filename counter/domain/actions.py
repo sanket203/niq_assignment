@@ -1,10 +1,7 @@
-from typing import BinaryIO, List
+from typing import BinaryIO, List, Optional
 
-from PIL import Image
-
-from counter.debug import draw
 from counter.domain.models import CountResponse, Prediction
-from counter.domain.ports import ObjectDetector, ObjectCountRepo
+from counter.domain.ports import DebugImageWriter, ObjectDetector, ObjectCountRepo
 from counter.domain.predictions import over_threshold, count
 
 
@@ -14,15 +11,19 @@ class FindDetectedObjects:
     Use case behind POST /predictions. Read-only: it does not change the stored totals.
     """
 
-    def __init__(self, object_detector: ObjectDetector):
-        """Keep the detector to use.
+    def __init__(self, object_detector: ObjectDetector,
+                 debug_image_writer: Optional[DebugImageWriter] = None):
+        """Keep the detector to use and, in debug mode, the debug image writer.
 
-        In: ObjectDetector. Out: none.
+        In: ObjectDetector, optional DebugImageWriter (None = debug mode off). Out: none.
         """
         self.__object_detector = object_detector
+        self.__debug_image_writer = debug_image_writer
 
     def execute(self, image: BinaryIO, threshold: float) -> List[Prediction]:
-        """Detect the objects and keep those scoring at or above the threshold (also writes debug images).
+        """Detect the objects and keep those scoring at or above the threshold.
+
+        In debug mode, also saves the image twice: with all predictions, and with those kept.
 
         In: image file object, threshold. Out: list of Prediction.
         """
@@ -32,15 +33,13 @@ class FindDetectedObjects:
         self.__debug_image(image, valid_predictions, f"valid_predictions_with_threshold_{threshold}.jpg")
         return valid_predictions
 
-    @staticmethod
-    def __debug_image(image, predictions, image_name):
-        """Save a copy of the image with the predictions drawn on it, unless Python runs with -O.
+    def __debug_image(self, image, predictions, image_name):
+        """In debug mode, save a copy of the image with the predictions drawn on it; otherwise do nothing.
 
         In: image file object, predictions, file name. Out: none.
         """
-        if __debug__ and image is not None:
-            image = Image.open(image)
-            draw(predictions, image, image_name)
+        if self.__debug_image_writer is not None:
+            self.__debug_image_writer.write(image, predictions, image_name)
 
 
 class CountDetectedObjects:
@@ -50,12 +49,13 @@ class CountDetectedObjects:
     apply the threshold the same way.
     """
 
-    def __init__(self, object_detector: ObjectDetector, object_count_repo: ObjectCountRepo):
+    def __init__(self, object_detector: ObjectDetector, object_count_repo: ObjectCountRepo,
+                 debug_image_writer: Optional[DebugImageWriter] = None):
         """Reuse FindDetectedObjects for detection and keep the repository.
 
-        In: ObjectDetector, ObjectCountRepo. Out: none.
+        In: ObjectDetector, ObjectCountRepo, optional DebugImageWriter (None = debug mode off). Out: none.
         """
-        self.__find_detected_objects = FindDetectedObjects(object_detector)
+        self.__find_detected_objects = FindDetectedObjects(object_detector, debug_image_writer)
         self.__object_count_repo = object_count_repo
 
     def execute(self, image: BinaryIO, threshold: float) -> CountResponse:

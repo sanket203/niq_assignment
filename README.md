@@ -14,25 +14,28 @@ Changes made to the supplied code, with the reasoning and verification for each,
 The code is split into three layers:
 
 - **domain** (`counter/domain`): business logic and models. It defines the *ports*, the interfaces
-  `ObjectDetector` and `ObjectCountRepo`, and does not depend on any external service.
+  `ObjectDetector`, `ObjectCountRepo` and `DebugImageWriter`, and does not depend on any external
+  service or library such as Pillow.
 - **adapters** (`counter/adapters`): implementations of the ports that talk to external services,
   translating between domain objects and each service's format.
   - Object detectors: `TFSObjectDetector` (TensorFlow Serving) and `FakeObjectDetector`.
   - Count repositories: `CountPostgresRepo` (PostgreSQL), `CountMongoDBRepo` (MongoDB) and `CountInMemoryRepo`.
+  - Debug images: `PillowDebugImageWriter`, used only in debug mode.
 - **entrypoints** (`counter/entrypoints`): the Flask API (`webapp.py`) and a command-line runner
   (`main.py`). They receive requests, call the domain, and return responses.
 
 `counter/config.py` is the only module that knows the concrete adapters. The object detector and the
-count repository are chosen independently, through `OBJECT_DETECTOR` and `COUNT_REPO`. `ENV` is a
-shortcut that sets defaults for both:
+count repository are chosen independently, through `OBJECT_DETECTOR` and `COUNT_REPO`, and debug mode
+is turned on or off with `DEBUG`. `ENV` is a shortcut that sets defaults for all three:
 
-| `ENV`           | `OBJECT_DETECTOR` default         | `COUNT_REPO` default           | External services needed |
-|-----------------|-----------------------------------|--------------------------------|--------------------------|
-| `dev` (default) | `fake` (`FakeObjectDetector`)     | `memory` (`CountInMemoryRepo`) | None                     |
-| `prod`          | `tfs` (`TFSObjectDetector`)       | `mongo` (`CountMongoDBRepo`)   | TensorFlow Serving, MongoDB |
+| `ENV`           | `OBJECT_DETECTOR` default         | `COUNT_REPO` default           | `DEBUG` default | External services needed |
+|-----------------|-----------------------------------|--------------------------------|-----------------|--------------------------|
+| `dev` (default) | `fake` (`FakeObjectDetector`)     | `memory` (`CountInMemoryRepo`) | `true`          | None                     |
+| `prod`          | `tfs` (`TFSObjectDetector`)       | `mongo` (`CountMongoDBRepo`)   | `false`         | TensorFlow Serving, MongoDB |
 
 An explicit value overrides the `ENV` default. For example, `ENV=prod COUNT_REPO=memory` uses the real
-model without MongoDB, and `ENV=prod COUNT_REPO=postgres` stores the totals in PostgreSQL. Unknown values
+model without MongoDB, `ENV=prod COUNT_REPO=postgres` stores the totals in PostgreSQL, and
+`ENV=prod DEBUG=true` writes debug images while using the real model. Unknown values
 stop the application at startup with a message listing the valid ones.
 
 The model is **SSD MobileNet v2 trained on COCO** (`ssd_mobilenet_v2_coco_2018_03_29`) from the
@@ -144,6 +147,7 @@ The application itself reads these environment variables (see `counter/config.py
 | `ENV` | `dev` (`dev` or `prod`, case-insensitive) |
 | `OBJECT_DETECTOR` | From `ENV` (`fake` or `tfs`) |
 | `COUNT_REPO` | From `ENV` (`memory`, `mongo` or `postgres`) |
+| `DEBUG` | From `ENV`: on in `dev`, off in `prod` (`true`/`false`; also `1`/`0`, `on`/`off`, `yes`/`no`) |
 | `TFS_HOST` / `TFS_PORT` | `localhost` / `8501` |
 | `MONGO_HOST` / `MONGO_PORT` / `MONGO_DB` | `localhost` / `27017` / `prod_counter` |
 | `POSTGRES_DSN` | None. Required when `COUNT_REPO=postgres`, e.g. `postgresql://user:password@host:5432/counter` |
@@ -236,8 +240,18 @@ arguments exit with status 2 and a usage message, and invalid configuration with
 
 ## Debug images
 
-While Python runs without the `-O` flag, every request writes two annotated images to `tmp/debug/`:
-all predictions, and the predictions over the threshold. `make clean` removes them.
+In debug mode, every request writes two annotated copies of the image to `tmp/debug/` (relative to
+the folder the app runs from): all predictions, and the predictions over the threshold. Debug mode is
+**on by default in `dev` and off in `prod`**, because it writes users' images to disk. Override it with
+`DEBUG`:
+
+```bash
+make run DEBUG=false                       # dev without debug images
+make run-prod DEBUG=true                   # real model, with debug images
+ENV=prod DEBUG=true .venv/bin/python -m counter.entrypoints.main resources/images/cat.jpg 0.9
+```
+
+Each request overwrites the previous request's images. `make clean` removes them.
 
 ## Troubleshooting
 

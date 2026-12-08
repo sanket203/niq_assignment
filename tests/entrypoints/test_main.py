@@ -13,6 +13,7 @@ def dev_config(monkeypatch):
     monkeypatch.setenv('ENV', 'dev')
     monkeypatch.delenv('OBJECT_DETECTOR', raising=False)
     monkeypatch.delenv('COUNT_REPO', raising=False)
+    monkeypatch.setenv('DEBUG', 'false')  # no debug images from these tests
 
 
 def run(capsys, *argv):

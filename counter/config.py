@@ -5,22 +5,27 @@ The object detector and the count repository are chosen independently:
     OBJECT_DETECTOR = fake | tfs
     COUNT_REPO      = memory | mongo | postgres
 
-ENV (dev | prod) is a shortcut that supplies defaults for both; an explicit
-OBJECT_DETECTOR or COUNT_REPO overrides it.
+DEBUG (true | false, also 1/0, on/off, yes/no) turns debug mode on: every
+request saves annotated copies of the image under tmp/debug/.
+
+ENV (dev | prod) is a shortcut that supplies defaults for all three; an explicit
+OBJECT_DETECTOR, COUNT_REPO or DEBUG overrides it. Debug mode is on by default in
+dev and off in prod, because it writes users' images to disk.
 """
 import os
-from typing import Callable, TypeVar
+from typing import Callable, Optional, TypeVar
 
 from counter.adapters.count_repo import CountInMemoryRepo, CountMongoDBRepo, CountPostgresRepo
+from counter.adapters.debug_image_writer import PillowDebugImageWriter
 from counter.adapters.object_detector import FakeObjectDetector, TFSObjectDetector
 from counter.domain.actions import CountDetectedObjects, FindDetectedObjects
-from counter.domain.ports import ObjectCountRepo, ObjectDetector
+from counter.domain.ports import DebugImageWriter, ObjectCountRepo, ObjectDetector
 
 T = TypeVar("T")
 
 ENV_DEFAULTS = {
-    "dev": {"OBJECT_DETECTOR": "fake", "COUNT_REPO": "memory"},
-    "prod": {"OBJECT_DETECTOR": "tfs", "COUNT_REPO": "mongo"},
+    "dev": {"OBJECT_DETECTOR": "fake", "COUNT_REPO": "memory", "DEBUG": "true"},
+    "prod": {"OBJECT_DETECTOR": "tfs", "COUNT_REPO": "mongo", "DEBUG": "false"},
 }
 
 
@@ -72,6 +77,11 @@ COUNT_REPOS: dict[str, Callable[[], ObjectCountRepo]] = {
 }
 
 
+DEBUG_MODES: dict[str, Callable[[], Optional[DebugImageWriter]]] = {
+    **dict.fromkeys(["true", "1", "on", "yes"], PillowDebugImageWriter),
+    **dict.fromkeys(["false", "0", "off", "no"], lambda: None),
+}
+
 def _choose(setting: str, options: dict[str, T]) -> T:
     """Return the option named by the `setting` env var, falling back to the ENV default.
 
@@ -103,17 +113,25 @@ def get_count_repo() -> ObjectCountRepo:
     return _choose("COUNT_REPO", COUNT_REPOS)()
 
 
+def get_debug_image_writer() -> Optional[DebugImageWriter]:
+    """Create the debug image writer if debug mode is on (DEBUG, or the ENV default).
+
+    In: environment variables. Out: DebugImageWriter, or None when debug mode is off.
+    """
+    return _choose("DEBUG", DEBUG_MODES)()
+
+
 def get_count_action() -> CountDetectedObjects:
-    """Wire the configured detector and repository into the counting use case.
+    """Wire the configured detector, repository and debug mode into the counting use case.
 
     In: environment variables. Out: CountDetectedObjects.
     """
-    return CountDetectedObjects(get_object_detector(), get_count_repo())
+    return CountDetectedObjects(get_object_detector(), get_count_repo(), get_debug_image_writer())
 
 
 def get_find_action() -> FindDetectedObjects:
-    """Wire the configured detector into the predictions use case.
+    """Wire the configured detector and debug mode into the predictions use case.
 
     In: environment variables. Out: FindDetectedObjects.
     """
-    return FindDetectedObjects(get_object_detector())
+    return FindDetectedObjects(get_object_detector(), get_debug_image_writer())

@@ -1,11 +1,11 @@
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from counter.domain.actions import CountDetectedObjects, FindDetectedObjects
 from counter.domain.models import Box, ObjectCount, Prediction
-from counter.domain.ports import ObjectDetector
+from counter.domain.ports import DebugImageWriter, ObjectDetector
 from tests.domain.helpers import generate_prediction
 
 
@@ -35,6 +35,29 @@ class TestFindDetectedObjects:
 
         object_detector.predict.assert_called_once_with(image)
 
+    def test_debug_mode_saves_all_and_kept_predictions(self, object_detector):
+        debug_image_writer = Mock(spec=DebugImageWriter)
+        image = object()
+
+        FindDetectedObjects(object_detector, debug_image_writer).execute(image, 0.5)
+
+        all_predictions = object_detector.predict.return_value
+        kept = [all_predictions[0], all_predictions[2]]
+        assert debug_image_writer.write.call_args_list == [
+            call(image, all_predictions, "all_predictions.jpg"),
+            call(image, kept, "valid_predictions_with_threshold_0.5.jpg"),
+        ]
+
+    def test_debug_mode_is_off_without_a_writer(self, object_detector, monkeypatch):
+        """No writer means nothing is drawn: the use case no longer reaches for Pillow or debug.py."""
+        import counter.debug
+        drawn = []
+        monkeypatch.setattr(counter.debug, "draw", lambda *args: drawn.append(args))
+
+        FindDetectedObjects(object_detector).execute(None, 0.5)
+
+        assert drawn == []
+
 
 class TestCountDetectedObjects:
     @pytest.fixture
@@ -55,6 +78,13 @@ class TestCountDetectedObjects:
         response = CountDetectedObjects(object_detector, count_object_repo).execute(None, 0.5)
         assert sorted(response.current_objects, key=lambda x: x.object_class) == \
             [ObjectCount('cat', 2), ObjectCount('dog', 1), ObjectCount('rabbit', 1)]
+
+    def test_passes_debug_image_writer_to_detection(self, object_detector, count_object_repo):
+        debug_image_writer = Mock(spec=DebugImageWriter)
+
+        CountDetectedObjects(object_detector, count_object_repo, debug_image_writer).execute(None, 0.5)
+
+        assert debug_image_writer.write.call_count == 2
 
     def test_update_count_object_repo(self, object_detector, count_object_repo):
         CountDetectedObjects(object_detector, count_object_repo).execute(None, 0)
