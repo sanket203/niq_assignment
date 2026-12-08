@@ -90,7 +90,7 @@ they are. The containers are started with `--rm`, so stored totals are lost when
 
 ```bash
 make test               # unit tests; no external services needed
-make test-integration   # starts PostgreSQL in Docker and runs the integration tests against it
+make test-integration   # starts PostgreSQL and MongoDB in Docker and runs the integration tests against them
 ```
 
 Integration tests are marked `@pytest.mark.integration`. They read the database from
@@ -103,7 +103,7 @@ schema, so they never touch the application's data.
 |---|---|
 | `make install` | Create `.venv` and install `requirements.txt`. Re-runs only when `requirements.txt` changes. |
 | `make test` | Run the unit tests. |
-| `make test-integration` | Start PostgreSQL and run the integration tests against it. |
+| `make test-integration` | Start PostgreSQL and MongoDB and run the integration tests against them. |
 | `make run` | Run the API with fakes (`ENV=dev`). |
 | `make run-prod` | Run the API against TensorFlow Serving, storing totals in `COUNT_REPO` (`mongo` or `postgres`). |
 | `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
@@ -129,7 +129,7 @@ Make variables can be overridden on the command line, e.g. `make run PORT=8000` 
 | `ENDPOINT` | `object-count` | `call` |
 | `HOST` / `PORT` | `localhost` / `5000` | `call` |
 | `TFS_PORT` | `8501` | `tfserving-up`, `run-prod` |
-| `MONGO_PORT` | `27017` | `mongo-up`, `run-prod` |
+| `MONGO_PORT` | `27017` | `mongo-up`, `run-prod`, `test-integration` |
 | `COUNT_REPO` | `mongo` | `run-prod` |
 | `POSTGRES_PORT` | `5433` | `postgres-up`, `run-prod`, `test-integration` |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `counter` / `counter` / `counter` | `postgres-up`; local container only |

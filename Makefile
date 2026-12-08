@@ -71,8 +71,9 @@ install: $(VENV_BIN)/activate ## Create the virtualenv and install dependencies
 test: install ## Run the unit tests (no external services needed)
 	$(VENV_BIN)/pytest -m "not integration"
 
-test-integration: install postgres-up ## Run the integration tests against PostgreSQL in Docker
-	POSTGRES_TEST_DSN=$(POSTGRES_DSN) $(VENV_BIN)/pytest -m integration
+test-integration: install postgres-up mongo-up ## Run the integration tests against PostgreSQL and MongoDB in Docker
+	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_HOST=localhost MONGO_TEST_PORT=$(MONGO_PORT) \
+		$(VENV_BIN)/pytest -m integration
 
 # ---- Running the application ----
 
@@ -120,9 +121,13 @@ tfserving-up: model ## Start TensorFlow Serving with the model
 tfserving-down: ## Stop TensorFlow Serving
 	-docker stop $(TFS_CONTAINER)
 
-mongo-up: ## Start MongoDB
+mongo-up: ## Start MongoDB and wait until it is ready
 	@docker ps --format '{{.Names}}' | grep -qx $(MONGO_CONTAINER) && echo "$(MONGO_CONTAINER) already running" || \
 	docker run --rm -d --name $(MONGO_CONTAINER) -p $(MONGO_PORT):27017 mongo:latest
+	@for i in $$(seq 1 30); do \
+		docker exec $(MONGO_CONTAINER) mongosh --quiet --eval 'db.runCommand({ping: 1})' >/dev/null 2>&1 && exit 0; \
+		sleep 1; \
+	done; echo "MongoDB did not become ready in 30 seconds"; exit 1
 
 mongo-down: ## Stop MongoDB
 	-docker stop $(MONGO_CONTAINER)

@@ -2,6 +2,7 @@ from typing import List
 
 from psycopg_pool import ConnectionPool
 from pymongo import MongoClient
+from pymongo.errors import DuplicateKeyError
 
 from counter.domain.models import ObjectCount
 from counter.domain.ports import ObjectCountRepo
@@ -46,41 +47,46 @@ class CountInMemoryRepo(ObjectCountRepo):
 
 
 class CountMongoDBRepo(ObjectCountRepo):
-
     """Stores the running totals in MongoDB, one document per class in the `counter` collection.
 
-    Counts are incremented by the database ($inc with upsert). A new client is opened on every
-    call, and there is no unique index on object_class, so two concurrent first inserts of the same
-    class can create duplicate documents.
+    Counts are incremented by the database ($inc with upsert). One client, with its own connection
+    pool, is created with the repository and reused by every call. A unique index on object_class
+    guarantees one document per class, even when concurrent requests insert the same new class.
     """
 
-    def __init__(self, host, port, database):
-        """Remember the MongoDB connection settings; no connection is opened yet.
+    def __init__(self, host, port, database, timeout_seconds: float = 5.0):
+        """Create the MongoDB client used for the lifetime of the repository.
 
-        In: host, port, database name. Out: none.
+        The client connects in the background, so the application starts even if MongoDB is
+        briefly unavailable; a call fails after `timeout_seconds` if no server can be reached.
+
+        In: host, port, database name, seconds to wait for a server. Out: none.
         """
-        self.__host = host
-        self.__port = port
-        self.__database = database
+        self.__client = MongoClient(host, port, serverSelectionTimeoutMS=int(timeout_seconds * 1000))
+        self.__counter_col = self.__client[database].counter
+        self.__index_ready = False
 
-    def __get_counter_col(self):
-        """Open a new MongoDB client and return the 'counter' collection.
+    def __ensure_unique_index(self):
+        """Create the unique index on object_class once, on first use, so startup never waits for MongoDB.
 
-        In: nothing. Out: pymongo Collection (a new client on every call).
+        create_index does nothing if the index already exists, so a race between threads is harmless.
+        Fails with DuplicateKeyError if the collection already holds duplicate classes; they must be
+        merged by hand first.
+
+        In: nothing. Out: none.
         """
-        client = MongoClient(self.__host, self.__port)
-        db = client[self.__database]
-        counter_col = db.counter
-        return counter_col
+        if not self.__index_ready:
+            self.__counter_col.create_index('object_class', unique=True)
+            self.__index_ready = True
 
     def read_values(self, object_classes: List[str] = None) -> List[ObjectCount]:
         """Read the totals from MongoDB.
 
         In: optional list of class names (None or empty = all). Out: list of ObjectCount; unknown classes omitted.
         """
-        counter_col = self.__get_counter_col()
+        self.__ensure_unique_index()
         query = {"object_class": {"$in": object_classes}} if object_classes else None
-        counters = counter_col.find(query)
+        counters = self.__counter_col.find(query)
         object_counts = []
         for counter in counters:
             object_counts.append(ObjectCount(counter['object_class'], counter['count']))
@@ -91,9 +97,33 @@ class CountMongoDBRepo(ObjectCountRepo):
 
         In: list of ObjectCount. Out: none.
         """
-        counter_col = self.__get_counter_col()
+        self.__ensure_unique_index()
         for value in new_values:
-            counter_col.update_one({'object_class': value.object_class}, {'$inc': {'count': value.count}}, upsert=True)
+            self.__increment(value)
+
+    def __increment(self, value: ObjectCount):
+        """Upsert one class's count, retrying once if a concurrent insert of the same class won.
+
+        When two upserts of a new class race, the unique index rejects the second insert with
+        DuplicateKeyError. MongoDB 4.2+ already retries this upsert on the server (equality match on
+        the unique field, which the update does not change); this retry is a fallback for cases the
+        server does not cover. The document exists by then, so the retry is a plain update.
+
+        In: ObjectCount. Out: none.
+        """
+        query = {'object_class': value.object_class}
+        update = {'$inc': {'count': value.count}}
+        try:
+            self.__counter_col.update_one(query, update, upsert=True)
+        except DuplicateKeyError:
+            self.__counter_col.update_one(query, update, upsert=True)
+
+    def close(self) -> None:
+        """Close the MongoDB client and its connections.
+
+        In: nothing. Out: none.
+        """
+        self.__client.close()
 
 
 class CountPostgresRepo(ObjectCountRepo):

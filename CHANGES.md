@@ -7,13 +7,84 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | *pending* |
+| 8 | [MongoDB: reuse one client, one document per class](#8-mongodb-reuse-one-client-one-document-per-class) | 4 (improvement) | *pending* |
+| 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | `c32ad19` |
 | 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | `b08e7be` |
 | 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | `0013eee` |
 | 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | `c922b7b` |
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 8. MongoDB: reuse one client, one document per class
+
+**Problems.**
+1. **A new client on every call.** `CountMongoDBRepo` created a new `MongoClient` on every call, so
+   twice per request, and never closed it. Each client opens its own connection pool and monitoring
+   connections. Measured against the local MongoDB: 50 repository calls created **153** server
+   connections.
+2. **Duplicate documents.** There was no unique index on `object_class`. When two requests added the
+   same new class at the same moment, both upserts found no document and both inserted one. Reads
+   then returned the class twice, each with part of the total. Reproduced with 16 concurrent writers
+   adding the same 200 new classes: **24 to 32 classes** ended up with duplicate documents per run.
+
+**Change.**
+- **One client per repository**, created in `__init__` and reused by every call, with a new
+  `close()` method as `CountPostgresRepo` has. 50 calls now create **3** connections (one pooled
+  connection and the client's two monitoring connections).
+- **`timeout_seconds`** (default 5), passed as `serverSelectionTimeoutMS`. If MongoDB is unreachable,
+  a call fails after 5 seconds instead of pymongo's default 30, matching the PostgreSQL adapter.
+- **Unique index on `object_class`**, created on the first read or update (`create_index` does
+  nothing if the index exists). The same race test now gives **0** duplicates.
+- **One client-side retry** if an upsert still fails with `DuplicateKeyError`: the competing insert
+  has created the document by then, so the retry is a plain update.
+- `make mongo-up` waits until MongoDB answers a ping (as `postgres-up` already does), and
+  `make test-integration` now starts MongoDB as well and runs its integration tests.
+
+**Decisions.**
+- **One client per process.** `MongoClient` is thread-safe and holds its own connection pool, and
+  pymongo's documentation recommends creating it once per process. `create_app()` builds the
+  repository once, so the API uses one client for its lifetime.
+- **Startup does not wait for MongoDB.** The client connects in the background and the index is
+  created on first use, not in `__init__`, so the app still starts if MongoDB is briefly down. The
+  error shows up on the first request instead.
+- **The client retry is a fallback.** MongoDB 4.2 and later retry this kind of upsert on the server
+  (equality match on the uniquely indexed field, and the update does not change that field); with
+  the client retry disabled, the race test still passed against MongoDB 9.0.8. The retry is kept
+  because the server retry has documented exclusions (for example, multi-document transactions) and
+  later fixes, and it costs nothing when unused.
+- **Existing duplicates are not merged automatically.** If a collection already holds duplicate
+  classes, creating the index fails with `DuplicateKeyError` and every call fails until they are
+  merged by hand. The local `prod_counter` collection had none.
+- **Not fork-safe.** pymongo clients must not be shared across `fork()`. That matters only if a
+  pre-forking server (for example gunicorn with `--preload`) is added later; then the app should be
+  created in each worker.
+
+**Verification.**
+- `tests/adapters/test_count_mongo_repo.py` (new, 8 unit tests, `MongoClient` mocked so no server is
+  needed): one client reused by every call; host, port and timeout passed through; calls go to the
+  configured database's `counter` collection; the index is not created at startup and is created
+  once on first use; a `DuplicateKeyError` is retried once and a second one is raised; `close()`
+  closes the client. 6 of the 8 fail against the previous code.
+- `tests/adapters/test_count_mongo_repo_integration.py` (new, 2 integration tests against a real
+  MongoDB, each in a throwaway database): counts add up across updates, and the 16-writer race above
+  leaves exactly one document per class with the right total. The race test fails against the
+  previous code with "duplicate documents for some classes".
+- `make test`: 60 passed. `make test-integration`: 9 passed (2 MongoDB, 7 PostgreSQL).
+- Against the real services: the `ENV=prod` CLI with TF Serving and MongoDB gives the same counts as
+  before and created the unique index on `prod_counter.counter`; with MongoDB on a closed port, the
+  call fails with `ServerSelectionTimeoutError` after about 5 seconds.
+
+**Not changed.** Each class is still a separate `update_one` round trip; `bulk_write` could send them
+in one.
+
+**Files.** `counter/adapters/count_repo.py`, `tests/adapters/test_count_mongo_repo.py` (new),
+`tests/adapters/test_count_mongo_repo_integration.py` (new), `Makefile`, `README.md`
+
+**Sources.** [Retryable writes: upserts and duplicate key errors](https://www.mongodb.com/docs/manual/core/retryable-writes/),
+[`db.collection.update()` upsert behaviour](https://docs.mongodb.com/v4.2/reference/method/db.collection.update)
 
 ---
 

@@ -1,0 +1,81 @@
+"""Integration tests for CountMongoDBRepo against a real MongoDB.
+
+Run with `make test-integration`, which starts MongoDB in Docker and sets MONGO_TEST_HOST and
+MONGO_TEST_PORT. Each test uses its own throwaway database, dropped afterwards.
+"""
+import os
+import threading
+import uuid
+
+import pytest
+from pymongo import MongoClient
+
+from counter.adapters.count_repo import CountMongoDBRepo
+from counter.domain.models import ObjectCount
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def server():
+    host = os.environ.get("MONGO_TEST_HOST")
+    if not host:
+        pytest.skip("MONGO_TEST_HOST is not set; run `make test-integration`")
+    return host, int(os.environ.get("MONGO_TEST_PORT", 27017))
+
+
+@pytest.fixture
+def database(server):
+    """Name of a fresh database; dropped after the test."""
+    name = f"test_{uuid.uuid4().hex}"
+    yield name
+    admin = MongoClient(*server)
+    admin.drop_database(name)
+    admin.close()
+
+
+def make_repo(server, database):
+    return CountMongoDBRepo(*server, database)
+
+
+def test_counts_accumulate_across_updates(server, database):
+    repo = make_repo(server, database)
+
+    repo.update_values([ObjectCount("cat", 1), ObjectCount("dog", 2)])
+    repo.update_values([ObjectCount("cat", 3)])
+
+    assert sorted(repo.read_values(), key=lambda c: c.object_class) == [
+        ObjectCount("cat", 4), ObjectCount("dog", 2)]
+    repo.close()
+
+
+def test_concurrent_first_inserts_create_one_document_per_class(server, database):
+    """Many writers add the same new classes at once. Before the unique index this left
+    duplicate documents (about 30 of 200 classes per run on MongoDB 9)."""
+    writers, classes = 16, 200
+    repos = [make_repo(server, database) for _ in range(writers)]  # separate clients, like separate processes
+    start = threading.Barrier(writers)
+    errors = []
+
+    def write(repo):
+        try:
+            for i in range(classes):
+                if i % 20 == 0:
+                    start.wait()  # line the writers up so they race on the same new classes
+                repo.update_values([ObjectCount(f"class{i}", 1)])
+        except Exception as error:  # surfaced by the assertion below
+            errors.append(error)
+            start.abort()
+
+    threads = [threading.Thread(target=write, args=(repo,)) for repo in repos]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    totals = repos[0].read_values()
+    assert len(totals) == classes, "duplicate documents for some classes"
+    assert all(total.count == writers for total in totals)
+    for repo in repos:
+        repo.close()
