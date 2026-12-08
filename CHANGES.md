@@ -7,10 +7,90 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | *pending* |
+| 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | *pending* |
+| 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | `c922b7b` |
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 5. PostgreSQL adapter for `ObjectCountRepo`
+
+**Task.** Add an adapter for `ObjectCountRepo` that stores the counts in a relational database.
+
+**Change.**
+- **Table** `object_counts (object_class TEXT PRIMARY KEY, count BIGINT NOT NULL CHECK (count >= 0))`
+  in `db/postgres/001_create_object_counts.sql`.
+- **Adapter `CountPostgresRepo`** (`counter/adapters/count_repo.py`), using psycopg 3 and its
+  connection pool:
+  - `update_values`: one upsert per class, all in **one transaction**:
+    ```sql
+    INSERT INTO object_counts (object_class, count) VALUES (%s, %s)
+    ON CONFLICT (object_class) DO UPDATE SET count = object_counts.count + EXCLUDED.count
+    ```
+  - `read_values()`: all classes. `read_values([...])`: only those classes, with unknown classes
+    omitted. `read_values([])`: nothing. Results are ordered by class name.
+- **Configuration:** `COUNT_REPO=postgres` with `POSTGRES_DSN` (required, no default).
+- **Local database:** `make postgres-up` starts `postgres:17` on port 5433. The image runs the SQL in
+  `db/postgres/` on first start, and the target waits until the server accepts TCP connections.
+  `make services` now includes it, and `make run-prod COUNT_REPO=postgres` uses it.
+- **Tests:**
+  - `make test` runs unit tests only.
+  - `make test-integration` starts PostgreSQL and runs the tests marked `integration`.
+  - New `pytest.ini` sets `pythonpath = .`, so a plain `pytest` works without `PYTHONPATH`, and
+    registers the `integration` marker.
+- `requirements.txt` adds `psycopg[binary]==3.3.10` and `psycopg-pool==3.3.4`.
+
+**Decisions.**
+- **PostgreSQL over MySQL.** `INSERT ... ON CONFLICT` expresses "add to the count, or create it" in
+  one statement, and psycopg 3 includes a connection pool. MySQL would also work
+  (`INSERT ... ON DUPLICATE KEY UPDATE`).
+- **The database does the addition.** Reading the count, adding in Python and writing it back would
+  lose updates when two requests change the same class at the same time. The upsert is atomic per row.
+- **The primary key prevents duplicate classes.** The MongoDB adapter has no unique index, so two
+  concurrent first inserts of a class can create two documents. Here the second insert becomes an update.
+- **Rows are upserted in sorted order.** One request updates several classes in one transaction. If
+  two transactions lock the same rows in different orders, PostgreSQL can deadlock. Sorting gives every
+  transaction the same order.
+- **One connection pool per repository**, created once. The MongoDB adapter creates a new client on
+  every call. The pool connects in the background, so the application starts even if the database
+  is briefly unavailable. A request waits at most 5 seconds for a connection.
+- **No credentials in the code.** `POSTGRES_DSN` has no default, and a missing value stops startup with
+  an example. The `counter`/`counter` credentials exist only in the Makefile, for the throwaway local
+  container.
+- **Port 5433 for the local container**, because 5432 is often taken by a locally installed
+  PostgreSQL. This happened on the development machine.
+- **`BIGINT` for counts**: running totals only grow, and `INTEGER` stops at about 2.1 billion.
+- **Schema as a plain SQL file**, run by the official image on first start. No migration tool was
+  added for one table. With more schema changes, a tool such as Alembic or Flyway would track which
+  migrations have been applied.
+- **`ENV=prod` still defaults to MongoDB**, to keep the original behaviour. PostgreSQL is opt-in.
+
+**Verification.**
+- 7 integration tests (`tests/adapters/test_count_postgres_repo.py`) against a real PostgreSQL 17:
+  - empty reads, new counts, adding to existing counts, filtered reads, unknown classes, `[]`, and
+    empty updates
+  - **200 concurrent requests on 16 threads**, each updating 5 classes in random order: every count
+    is exactly 200, with no lost updates or deadlocks
+- Each test creates and drops its own schema, so tests never touch application data.
+- With the upsert changed to overwrite instead of add, 2 tests fail: adding to existing counts, and
+  the concurrency test.
+- 2 new unit tests in `tests/test_config.py` check that `COUNT_REPO=postgres` builds the repository
+  from `POSTGRES_DSN`, and that a missing DSN is rejected.
+- **End to end with the real model**: `ENV=prod COUNT_REPO=postgres` against TensorFlow Serving.
+  `cat.jpg`, `boy.jpg` and `food.jpg` were sent to `/object-count`, and the rows in `object_counts` matched
+  the returned totals. A `/predictions` call afterwards left the totals unchanged.
+- The MongoDB path was also run end to end with `MONGO_PORT` set, confirming fix #2.
+
+**Not changed.** The existing adapters still disagree on edge cases. For unknown classes,
+`CountInMemoryRepo` returns `None` while the others omit them. For `[]`, `CountMongoDBRepo` returns all
+classes while the others return none. This will be addressed with shared contract tests for all
+repositories.
+
+**Files.** `db/postgres/001_create_object_counts.sql`, `counter/adapters/count_repo.py`,
+`counter/config.py`, `tests/adapters/test_count_postgres_repo.py`, `tests/adapters/__init__.py`,
+`tests/test_config.py`, `pytest.ini`, `requirements.txt`, `Makefile`, `README.md`
 
 ---
 
@@ -67,7 +147,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
   wrong reason (the missing route returned 404, so nothing was counted), and was fixed to assert that
   the `/predictions` call succeeds.
 - Both endpoints were called over real HTTP with `make call` against a running dev server.
-- Not yet run against the real model (`ENV=prod`).
+- Later run against the real model (`ENV=prod`); see change #5.
 
 **Files.** `counter/domain/actions.py`, `counter/config.py`, `counter/entrypoints/webapp.py`,
 `tests/domain/test_actions.py`, `tests/entrypoints/test_webapp.py`, `Makefile`, `README.md`
@@ -168,7 +248,7 @@ the repository built by the production configuration receives an `int` port. Thi
 **Verification.**
 - `make install` and `make test` were run in a clean copy of the repository: Python 3.11 was
   selected automatically over the system Python 3.9 and all tests passed.
-- The `model`, `services` and `run-prod` targets were checked with a dry run (`make -n`) only.
-  They have **not yet been run against real containers**.
+- The `model`, `services` and `run-prod` targets were first checked with a dry run (`make -n`) only.
+  The model and containers have since been running, and `run-prod` was used against them; see change #5.
 
 **Files.** `Makefile`, `README.md`, `.gitignore`

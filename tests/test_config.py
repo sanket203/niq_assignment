@@ -6,7 +6,7 @@ from counter.adapters.object_detector import FakeObjectDetector, TFSObjectDetect
 from counter.domain.actions import CountDetectedObjects
 
 CONFIG_VARIABLES = ["ENV", "OBJECT_DETECTOR", "COUNT_REPO", "TFS_HOST", "TFS_PORT",
-                    "MODEL_NAME", "MONGO_HOST", "MONGO_PORT", "MONGO_DB"]
+                    "MODEL_NAME", "MONGO_HOST", "MONGO_PORT", "MONGO_DB", "POSTGRES_DSN"]
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def test_unknown_env_is_rejected_with_valid_options(monkeypatch, env):
 def test_unknown_adapter_is_rejected_with_valid_options(monkeypatch):
     monkeypatch.setenv("COUNT_REPO", "cassandra")
 
-    with pytest.raises(ValueError, match="Expected one of: memory, mongo"):
+    with pytest.raises(ValueError, match="Expected one of: memory, mongo, postgres"):
         config.get_count_repo()
 
 
@@ -78,3 +78,21 @@ def test_non_numeric_port_fails_at_startup(monkeypatch, port_variable, adapter_v
 
 def test_count_action_is_wired_from_chosen_adapters():
     assert isinstance(config.get_count_action(), CountDetectedObjects)
+
+
+def test_postgres_repo_is_built_from_dsn(monkeypatch):
+    built_with = []
+    monkeypatch.setattr(config, "CountPostgresRepo", built_with.append)
+    monkeypatch.setenv("COUNT_REPO", "postgres")
+    monkeypatch.setenv("POSTGRES_DSN", "postgresql://user:secret@db:5432/counter")
+
+    config.get_count_repo()
+
+    assert built_with == ["postgresql://user:secret@db:5432/counter"]
+
+
+def test_postgres_repo_requires_dsn(monkeypatch):
+    monkeypatch.setenv("COUNT_REPO", "postgres")
+
+    with pytest.raises(ValueError, match="requires POSTGRES_DSN"):
+        config.get_count_repo()

@@ -25,6 +25,20 @@ TFS_PORT        ?= 8501
 MONGO_CONTAINER ?= test-mongo
 MONGO_PORT      ?= 27017
 
+# Local PostgreSQL container. These credentials are for the throwaway local container only;
+# real deployments pass their own POSTGRES_DSN.
+POSTGRES_IMAGE     ?= postgres:17
+POSTGRES_CONTAINER ?= counter-postgres
+# 5433, not 5432, so it does not clash with a locally installed PostgreSQL.
+POSTGRES_PORT      ?= 5433
+POSTGRES_USER      ?= counter
+POSTGRES_PASSWORD  ?= counter
+POSTGRES_DB        ?= counter
+POSTGRES_DSN       ?= postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
+
+# Count repository used by `make run-prod`: mongo or postgres.
+COUNT_REPO ?= mongo
+
 # Threads for TensorFlow Serving. Defaults to the number of CPUs (works on Linux and macOS).
 NUM_CORES ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
@@ -35,8 +49,8 @@ HOST      ?= localhost
 PORT      ?= 5000
 
 .DEFAULT_GOAL := help
-.PHONY: help install test run run-prod model services services-up services-down \
-	tfserving-up tfserving-down mongo-up mongo-down call clean clean-all
+.PHONY: help install test test-integration run run-prod model services services-up services-down \
+	tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -54,16 +68,20 @@ $(VENV_BIN)/activate: requirements.txt
 
 install: $(VENV_BIN)/activate ## Create the virtualenv and install dependencies
 
-test: install ## Run the test suite
-	$(VENV_BIN)/pytest
+test: install ## Run the unit tests (no external services needed)
+	$(VENV_BIN)/pytest -m "not integration"
+
+test-integration: install postgres-up ## Run the integration tests against PostgreSQL in Docker
+	POSTGRES_TEST_DSN=$(POSTGRES_DSN) $(VENV_BIN)/pytest -m integration
 
 # ---- Running the application ----
 
 run: install ## Run the API with fake detector and in-memory repo (ENV=dev)
 	ENV=dev $(VENV_BIN)/python -m counter.entrypoints.webapp
 
-run-prod: install ## Run the API against TF Serving and MongoDB (start them with `make services`)
-	ENV=prod TFS_PORT=$(TFS_PORT) MONGO_PORT=$(MONGO_PORT) $(VENV_BIN)/python -m counter.entrypoints.webapp
+run-prod: install ## Run the API against TF Serving and COUNT_REPO=mongo|postgres (start them with `make services`)
+	ENV=prod COUNT_REPO=$(COUNT_REPO) TFS_PORT=$(TFS_PORT) MONGO_PORT=$(MONGO_PORT) POSTGRES_DSN=$(POSTGRES_DSN) \
+		$(VENV_BIN)/python -m counter.entrypoints.webapp
 
 call: ## Send an image to the running API (IMAGE=..., THRESHOLD=..., ENDPOINT=object-count|predictions)
 	@curl -sS -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/$(ENDPOINT)
@@ -84,9 +102,9 @@ $(MODEL_FILE):
 
 services: services-up ## Alias for services-up
 
-services-up: tfserving-up mongo-up ## Start TF Serving and MongoDB containers
+services-up: tfserving-up mongo-up postgres-up ## Start TF Serving, MongoDB and PostgreSQL containers
 
-services-down: tfserving-down mongo-down ## Stop TF Serving and MongoDB containers
+services-down: tfserving-down mongo-down postgres-down ## Stop TF Serving, MongoDB and PostgreSQL containers
 
 tfserving-up: model ## Start TensorFlow Serving with the model
 	@docker ps --format '{{.Names}}' | grep -qx $(TFS_CONTAINER) && echo "$(TFS_CONTAINER) already running" || \
@@ -108,6 +126,22 @@ mongo-up: ## Start MongoDB
 
 mongo-down: ## Stop MongoDB
 	-docker stop $(MONGO_CONTAINER)
+
+# The SQL files in db/postgres are run by the image on first start, creating the tables.
+# Readiness is checked over TCP: during initialisation PostgreSQL only listens on its local socket.
+postgres-up: ## Start PostgreSQL with the schema from db/postgres and wait until it is ready
+	@docker ps --format '{{.Names}}' | grep -qx $(POSTGRES_CONTAINER) && echo "$(POSTGRES_CONTAINER) already running" || \
+	docker run --rm -d --name $(POSTGRES_CONTAINER) -p $(POSTGRES_PORT):5432 \
+		-e POSTGRES_USER=$(POSTGRES_USER) -e POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) -e POSTGRES_DB=$(POSTGRES_DB) \
+		--mount type=bind,source=$(CURDIR)/db/postgres,target=/docker-entrypoint-initdb.d,readonly \
+		$(POSTGRES_IMAGE)
+	@for i in $$(seq 1 30); do \
+		docker exec $(POSTGRES_CONTAINER) pg_isready -q -h 127.0.0.1 -U $(POSTGRES_USER) -d $(POSTGRES_DB) && exit 0; \
+		sleep 1; \
+	done; echo "PostgreSQL did not become ready in 30 seconds"; exit 1
+
+postgres-down: ## Stop PostgreSQL
+	-docker stop $(POSTGRES_CONTAINER)
 
 # ---- Housekeeping ----
 

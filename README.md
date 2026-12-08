@@ -18,7 +18,7 @@ The code is split into three layers:
 - **adapters** (`counter/adapters`): implementations of the ports that talk to external services,
   translating between domain objects and each service's format.
   - Object detectors: `TFSObjectDetector` (TensorFlow Serving) and `FakeObjectDetector`.
-  - Count repositories: `CountMongoDBRepo` (MongoDB) and `CountInMemoryRepo`.
+  - Count repositories: `CountPostgresRepo` (PostgreSQL), `CountMongoDBRepo` (MongoDB) and `CountInMemoryRepo`.
 - **entrypoints** (`counter/entrypoints`): the Flask API (`webapp.py`) and a command-line runner
   (`main.py`). They receive requests, call the domain, and return responses.
 
@@ -32,7 +32,8 @@ shortcut that sets defaults for both:
 | `prod`          | `tfs` (`TFSObjectDetector`)       | `mongo` (`CountMongoDBRepo`)   | TensorFlow Serving, MongoDB |
 
 An explicit value overrides the `ENV` default. For example, `ENV=prod COUNT_REPO=memory` uses the real
-model without MongoDB. Unknown values stop the application at startup with a message listing the valid ones.
+model without MongoDB, and `ENV=prod COUNT_REPO=postgres` stores the totals in PostgreSQL. Unknown values
+stop the application at startup with a message listing the valid ones.
 
 The model is **SSD MobileNet v2 trained on COCO** (`ssd_mobilenet_v2_coco_2018_03_29`) from the
 [TensorFlow 1 Detection Model Zoo](https://github.com/tensorflow/models/blob/master/research/object_detection/g3doc/tf1_detection_zoo.md).
@@ -50,7 +51,7 @@ Class IDs are mapped to names using `counter/adapters/mscoco_label_map.json`.
 All tasks are run through the `Makefile`. Run `make help` to list them.
 
 ```bash
-make test        # create the virtualenv, install dependencies, run the tests
+make test        # create the virtualenv, install dependencies, run the unit tests
 make run         # start the API on http://localhost:5000 using fakes (no Docker needed)
 ```
 
@@ -63,30 +64,55 @@ make call IMAGE=resources/images/cat.jpg THRESHOLD=0.9
 ## Running with the real model and database
 
 ```bash
-make services    # download the model (first run only) and start TensorFlow Serving + MongoDB
-make run-prod    # start the API with ENV=prod
+make services    # download the model (first run only); start TensorFlow Serving, MongoDB and PostgreSQL
+make run-prod    # start the API with ENV=prod, storing totals in MongoDB
 make call IMAGE=resources/images/boy.jpg THRESHOLD=0.9   # in another terminal
 make services-down   # stop the containers when done
 ```
 
-`make services` downloads the model into `tmp/model/ssd_mobilenet_v2/1/saved_model.pb`, starts
-`tensorflow/serving` on port 8501 and `mongo:latest` on port 27017. Running it again is safe: an
-existing model is not downloaded again and running containers are left as they are.
+To store the totals in PostgreSQL instead of MongoDB, start the API with:
+
+```bash
+make run-prod COUNT_REPO=postgres
+```
+
+`make services`:
+- downloads the model into `tmp/model/ssd_mobilenet_v2/1/saved_model.pb`
+- starts `tensorflow/serving` on port 8501
+- starts `mongo:latest` on port 27017
+- starts `postgres:17` on port **5433** (not 5432, to avoid clashing with a locally installed
+  PostgreSQL), creates the `object_counts` table from `db/postgres/`, and waits until it accepts connections
+
+Running it again is safe: an existing model is not downloaded again and running containers are left as
+they are. The containers are started with `--rm`, so stored totals are lost when they stop.
+
+## Tests
+
+```bash
+make test               # unit tests; no external services needed
+make test-integration   # starts PostgreSQL in Docker and runs the integration tests against it
+```
+
+Integration tests are marked `@pytest.mark.integration`. They read the database from
+`POSTGRES_TEST_DSN` and are skipped when it is not set. Each test creates and drops its own temporary
+schema, so they never touch the application's data.
 
 ## Make targets
 
 | Target | Description |
 |---|---|
 | `make install` | Create `.venv` and install `requirements.txt`. Re-runs only when `requirements.txt` changes. |
-| `make test` | Run the test suite with pytest. |
+| `make test` | Run the unit tests. |
+| `make test-integration` | Start PostgreSQL and run the integration tests against it. |
 | `make run` | Run the API with fakes (`ENV=dev`). |
-| `make run-prod` | Run the API against TensorFlow Serving and MongoDB (`ENV=prod`). |
+| `make run-prod` | Run the API against TensorFlow Serving, storing totals in `COUNT_REPO` (`mongo` or `postgres`). |
 | `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
 | `make model` | Download the model into `tmp/model`. |
-| `make services` / `make services-up` | Start TensorFlow Serving and MongoDB in Docker. |
-| `make services-down` | Stop both containers. |
+| `make services` / `make services-up` | Start TensorFlow Serving, MongoDB and PostgreSQL in Docker. |
+| `make services-down` | Stop all three containers. |
 | `make tfserving-up` / `make tfserving-down` | Start / stop only TensorFlow Serving. |
 | `make mongo-up` / `make mongo-down` | Start / stop only MongoDB. |
+| `make postgres-up` / `make postgres-down` | Start / stop only PostgreSQL. |
 | `make clean` | Remove caches and debug images (`tmp/debug`). |
 | `make clean-all` | `clean`, plus remove the virtualenv and the downloaded model. |
 
@@ -104,6 +130,10 @@ Make variables can be overridden on the command line, e.g. `make run PORT=8000` 
 | `HOST` / `PORT` | `localhost` / `5000` | `call` |
 | `TFS_PORT` | `8501` | `tfserving-up`, `run-prod` |
 | `MONGO_PORT` | `27017` | `mongo-up`, `run-prod` |
+| `COUNT_REPO` | `mongo` | `run-prod` |
+| `POSTGRES_PORT` | `5433` | `postgres-up`, `run-prod`, `test-integration` |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `counter` / `counter` / `counter` | `postgres-up`; local container only |
+| `POSTGRES_DSN` | Built from the four variables above | `run-prod`, `test-integration` |
 | `NUM_CORES` | Number of CPUs (`getconf _NPROCESSORS_ONLN`) | `tfserving-up` (TensorFlow thread count) |
 | `MODEL_NAME` | `ssd_mobilenet_v2` | `model`, `tfserving-up` |
 
@@ -113,9 +143,13 @@ The application itself reads these environment variables (see `counter/config.py
 |---|---|
 | `ENV` | `dev` (`dev` or `prod`, case-insensitive) |
 | `OBJECT_DETECTOR` | From `ENV` (`fake` or `tfs`) |
-| `COUNT_REPO` | From `ENV` (`memory` or `mongo`) |
+| `COUNT_REPO` | From `ENV` (`memory`, `mongo` or `postgres`) |
 | `TFS_HOST` / `TFS_PORT` | `localhost` / `8501` |
 | `MONGO_HOST` / `MONGO_PORT` / `MONGO_DB` | `localhost` / `27017` / `prod_counter` |
+| `POSTGRES_DSN` | None. Required when `COUNT_REPO=postgres`, e.g. `postgresql://user:password@host:5432/counter` |
+
+The application has no built-in database password. Outside the local Docker setup, pass
+`POSTGRES_DSN` from your secret store.
 | `MODEL_NAME` | `ssd_mobilenet_v2` |
 
 ## API
@@ -192,7 +226,7 @@ at the top-left corner. An empty `predictions` list means nothing reached the th
 The detection can also be run without the API:
 
 ```bash
-PYTHONPATH=. .venv/bin/python -m counter.entrypoints.main resources/images/cat.jpg 0.9
+.venv/bin/python -m counter.entrypoints.main resources/images/cat.jpg 0.9
 ```
 
 ## Debug images
@@ -205,3 +239,6 @@ all predictions, and the predictions over the threshold. `make clean` removes th
 - **`Python >= 3.10 not found`**: install a newer Python or pass `PYTHON=/path/to/python` to `make install`.
 - **Connection errors on Windows**: replace `localhost` with `127.0.0.1`, e.g. `make call HOST=127.0.0.1`.
 - **Port already in use**: change it, e.g. `make services TFS_PORT=8502` and then `make run-prod TFS_PORT=8502`.
+  The same works for `MONGO_PORT` and `POSTGRES_PORT`.
+- **Database schema**: the table is created only when the PostgreSQL container starts with an empty data
+  directory. With an existing database, apply `db/postgres/001_create_object_counts.sql` yourself.

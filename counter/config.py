@@ -3,7 +3,7 @@
 The object detector and the count repository are chosen independently:
 
     OBJECT_DETECTOR = fake | tfs
-    COUNT_REPO      = memory | mongo
+    COUNT_REPO      = memory | mongo | postgres
 
 ENV (dev | prod) is a shortcut that supplies defaults for both; an explicit
 OBJECT_DETECTOR or COUNT_REPO overrides it.
@@ -11,7 +11,7 @@ OBJECT_DETECTOR or COUNT_REPO overrides it.
 import os
 from typing import Callable, TypeVar
 
-from counter.adapters.count_repo import CountInMemoryRepo, CountMongoDBRepo
+from counter.adapters.count_repo import CountInMemoryRepo, CountMongoDBRepo, CountPostgresRepo
 from counter.adapters.object_detector import FakeObjectDetector, TFSObjectDetector
 from counter.domain.actions import CountDetectedObjects, FindDetectedObjects
 from counter.domain.ports import ObjectCountRepo, ObjectDetector
@@ -40,6 +40,14 @@ def _mongo_count_repo() -> CountMongoDBRepo:
     )
 
 
+def _postgres_count_repo() -> CountPostgresRepo:
+    dsn = os.environ.get("POSTGRES_DSN")
+    if not dsn:
+        raise ValueError("COUNT_REPO=postgres requires POSTGRES_DSN, "
+                         "e.g. postgresql://user:password@localhost:5432/counter")
+    return CountPostgresRepo(dsn)
+
+
 OBJECT_DETECTORS: dict[str, Callable[[], ObjectDetector]] = {
     "fake": FakeObjectDetector,
     "tfs": _tfs_object_detector,
@@ -48,6 +56,7 @@ OBJECT_DETECTORS: dict[str, Callable[[], ObjectDetector]] = {
 COUNT_REPOS: dict[str, Callable[[], ObjectCountRepo]] = {
     "memory": CountInMemoryRepo,
     "mongo": _mongo_count_repo,
+    "postgres": _postgres_count_repo,
 }
 
 
