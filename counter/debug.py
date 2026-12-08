@@ -4,6 +4,10 @@ from PIL import ImageDraw, ImageFont
 
 
 def draw(predictions, image, image_name):
+    """Draw each prediction's box and label on the image and save it as tmp/debug/<image_name>.
+
+    In: predictions, PIL image (drawn on in place), file name. Out: none.
+    """
     draw_image = ImageDraw.Draw(image, "RGBA")
 
     image_width, image_height = image.size

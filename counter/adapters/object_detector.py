@@ -10,7 +10,16 @@ from counter.domain.ports import ObjectDetector
 
 
 class FakeObjectDetector(ObjectDetector):
+    """Detector that returns a fixed answer without calling a model.
+
+    The default for ENV=dev and used by the tests, so neither needs TF Serving running.
+    """
+
     def predict(self, image: BinaryIO) -> List[Prediction]:
+        """Return one fixed 'cat' prediction, whatever the image (for tests and dev).
+
+        In: image file object (ignored). Out: list with one Prediction.
+        """
         return [Prediction(class_name='cat',
                            score=0.999190748,
                            box=Box(xmin=0.367288858, ymin=0.278333426,
@@ -20,11 +29,25 @@ class FakeObjectDetector(ObjectDetector):
 
 
 class TFSObjectDetector(ObjectDetector):
+    """Detects objects by calling a TensorFlow Serving model over its REST API.
+
+    The image is sent as a JSON list of pixel values, so requests are large. Class ids are turned
+    into names with the COCO label map, so only models trained on the 80 COCO classes fit as is.
+    """
+
     def __init__(self, host, port, model):
+        """Build the TF Serving REST URL for the model and load the COCO label map.
+
+        In: host, port, model name. Out: none.
+        """
         self.url = f"http://{host}:{port}/v1/models/{model}:predict"
         self.classes_dict = self.__build_classes_dict()
 
     def predict(self, image: BinaryIO) -> List[Prediction]:
+        """Send the image to TF Serving and convert its reply into domain predictions.
+
+        In: image file object. Out: list of Prediction (class, score, box), unfiltered.
+        """
         np_image = self.__to_np_array(image)
         predict_request = '{"instances" : %s}' % np.expand_dims(np_image, 0).tolist()        
         print(f"Sending request to TFS...{self.url}")
@@ -34,17 +57,29 @@ class TFSObjectDetector(ObjectDetector):
 
     @staticmethod
     def __build_classes_dict():
+        """Load the COCO label map from JSON.
+
+        In: nothing. Out: dict of class id (int) -> display name.
+        """
         with open('counter/adapters/mscoco_label_map.json') as json_file:
             labels = json.load(json_file)
             return {label['id']: label['display_name'] for label in labels}
 
     @staticmethod
     def __to_np_array(image: BinaryIO):
+        """Decode the image into a height x width x 3 array of pixels.
+
+        In: image file object. Out: uint8 numpy array (fails for non-RGB images).
+        """
         image_ = Image.open(image)
         (im_width, im_height) = image_.size
         return np.array(image_.getdata()).reshape((im_height, im_width, 3)).astype(np.uint8)
 
     def __raw_predictions_to_domain(self, raw_predictions: dict) -> List[Prediction]:
+        """Turn TF Serving's raw output into Predictions (its boxes come as [ymin, xmin, ymax, xmax]).
+
+        In: dict of detection arrays for one image. Out: list of Prediction.
+        """
         print("Parsing raw predictions...")
         num_detections = int(raw_predictions.get('num_detections'))
         predictions = []

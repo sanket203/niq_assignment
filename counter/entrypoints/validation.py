@@ -9,7 +9,10 @@ from PIL import Image
 
 
 def parse_threshold(raw_threshold) -> float:
-    """Return `raw_threshold` as a float in [0, 1], or raise ValueError."""
+    """Convert the threshold to a float and check it is in [0, 1].
+
+    In: string or number. Out: float in [0, 1]; ValueError otherwise.
+    """
     try:
         threshold = float(raw_threshold)
     except (TypeError, ValueError):
@@ -21,7 +24,10 @@ def parse_threshold(raw_threshold) -> float:
 
 
 def ensure_is_image(image: BinaryIO) -> None:
-    """Raise ValueError unless `image` holds a readable image; leave it rewound to the start."""
+    """Check that the file holds a readable image, then rewind it to the start.
+
+    In: binary file object. Out: none; ValueError if it is not an image.
+    """
     try:
         Image.open(image).verify()
     except (OSError, SyntaxError):

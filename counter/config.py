@@ -25,6 +25,10 @@ ENV_DEFAULTS = {
 
 
 def _tfs_object_detector() -> TFSObjectDetector:
+    """Build a TF Serving detector from TFS_HOST, TFS_PORT and MODEL_NAME.
+
+    In: environment variables. Out: TFSObjectDetector.
+    """
     return TFSObjectDetector(
         host=os.environ.get("TFS_HOST", "localhost"),
         port=int(os.environ.get("TFS_PORT", 8501)),
@@ -33,6 +37,10 @@ def _tfs_object_detector() -> TFSObjectDetector:
 
 
 def _mongo_count_repo() -> CountMongoDBRepo:
+    """Build a MongoDB repository from MONGO_HOST, MONGO_PORT and MONGO_DB.
+
+    In: environment variables. Out: CountMongoDBRepo.
+    """
     return CountMongoDBRepo(
         host=os.environ.get("MONGO_HOST", "localhost"),
         port=int(os.environ.get("MONGO_PORT", 27017)),
@@ -41,6 +49,10 @@ def _mongo_count_repo() -> CountMongoDBRepo:
 
 
 def _postgres_count_repo() -> CountPostgresRepo:
+    """Build a PostgreSQL repository from POSTGRES_DSN.
+
+    In: environment variable. Out: CountPostgresRepo; ValueError if POSTGRES_DSN is unset.
+    """
     dsn = os.environ.get("POSTGRES_DSN")
     if not dsn:
         raise ValueError("COUNT_REPO=postgres requires POSTGRES_DSN, "
@@ -61,7 +73,10 @@ COUNT_REPOS: dict[str, Callable[[], ObjectCountRepo]] = {
 
 
 def _choose(setting: str, options: dict[str, T]) -> T:
-    """Return the option named by the `setting` env var, falling back to the ENV default."""
+    """Return the option named by the `setting` env var, falling back to the ENV default.
+
+    In: env var name, dict of named options. Out: the chosen option; ValueError if unknown.
+    """
     env = os.environ.get("ENV", "dev").lower()
     if env not in ENV_DEFAULTS:
         raise ValueError(f"Unknown ENV '{env}'. Expected one of: {', '.join(ENV_DEFAULTS)}")
@@ -73,16 +88,32 @@ def _choose(setting: str, options: dict[str, T]) -> T:
 
 
 def get_object_detector() -> ObjectDetector:
+    """Create the detector chosen by OBJECT_DETECTOR (or the ENV default).
+
+    In: environment variables. Out: ObjectDetector.
+    """
     return _choose("OBJECT_DETECTOR", OBJECT_DETECTORS)()
 
 
 def get_count_repo() -> ObjectCountRepo:
+    """Create the repository chosen by COUNT_REPO (or the ENV default).
+
+    In: environment variables. Out: ObjectCountRepo.
+    """
     return _choose("COUNT_REPO", COUNT_REPOS)()
 
 
 def get_count_action() -> CountDetectedObjects:
+    """Wire the configured detector and repository into the counting use case.
+
+    In: environment variables. Out: CountDetectedObjects.
+    """
     return CountDetectedObjects(get_object_detector(), get_count_repo())
 
 
 def get_find_action() -> FindDetectedObjects:
+    """Wire the configured detector into the predictions use case.
+
+    In: environment variables. Out: FindDetectedObjects.
+    """
     return FindDetectedObjects(get_object_detector())

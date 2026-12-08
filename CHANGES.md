@@ -7,12 +7,34 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | *pending* |
+| 7 | [Docstrings for every class and function](#7-docstrings-for-every-class-and-function) | 3, 4 (readability) | *pending* |
+| 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | `b08e7be` |
 | 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | `0013eee` |
 | 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | `c922b7b` |
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 7. Docstrings for every class and function
+
+**Problem.** Most classes and functions in `counter/` had no docstring, so a reader had to read the
+body to learn what a class is for or what a function takes and returns.
+
+**Change.** Every function in `counter/` (50 in total, including the Flask route handlers and the
+private helpers) now has a two-line docstring: what it does, then `In:` and `Out:`, with the errors it
+raises. The four functions that already had a docstring were rewritten in the same form.
+
+Every class (13) has a docstring in the style `CountPostgresRepo` already used: one line saying what
+it is, then where it is used and any limits worth knowing (for example, `CountMongoDBRepo` has no
+unique index on `object_class`, so concurrent first inserts of a class can create duplicates).
+
+No code changed.
+
+**Verification.** `make test`: 52 passed, unchanged.
+
+**Files.** every module in `counter/` that defines a class or function
 
 ---
 

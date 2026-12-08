@@ -15,6 +15,10 @@ from counter.entrypoints.validation import ensure_is_image, parse_threshold
 
 
 def _threshold(raw_threshold: str) -> float:
+    """argparse type for the threshold argument.
+
+    In: raw string. Out: float in [0, 1]; ArgumentTypeError if invalid.
+    """
     try:
         return parse_threshold(raw_threshold)
     except ValueError as error:
@@ -22,6 +26,10 @@ def _threshold(raw_threshold: str) -> float:
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Define the command-line arguments: image path and threshold.
+
+    In: nothing. Out: ArgumentParser.
+    """
     parser = argparse.ArgumentParser(
         prog='python -m counter.entrypoints.main',
         description='Detect the objects in an image and count those scoring at or above the threshold.',
@@ -32,6 +40,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _read_image(parser: argparse.ArgumentParser, path: str) -> BytesIO:
+    """Read the image file into memory and check that it is an image.
+
+    In: parser (to report errors), file path. Out: BytesIO; exits with status 2 on failure.
+    """
     try:
         with open(path, 'rb') as file:
             image = BytesIO(file.read())
@@ -45,6 +57,10 @@ def _read_image(parser: argparse.ArgumentParser, path: str) -> BytesIO:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run the CLI: parse the arguments, count the objects and print the result.
+
+    In: argument list (default sys.argv[1:]). Out: exit status, 0 ok or 1 configuration error.
+    """
     parser = _build_parser()
     args = parser.parse_args(argv)
     image = _read_image(parser, args.image)
