@@ -24,11 +24,11 @@ IMAGE     ?= resources/images/cat.jpg
 THRESHOLD ?= 0.9
 
 .DEFAULT_GOAL := help
-.PHONY: help up down install test run services run-prod services-down services-reset \
+.PHONY: help up down install test run services run-prod services-down services-reset test-e2e \
     test-integration call clean
 
 help: ## List the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-17s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-17s %s\n", $$1, $$2}'
 
 # ---- Everything in Docker (compose.yaml) ----
 
@@ -69,6 +69,10 @@ services-reset: ## Stop the development services and delete their stored totals
 test-integration: install ## Start MongoDB and PostgreSQL, then run the integration tests against them
 	$(DEV_COMPOSE) up -d --wait mongo postgres
 	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_PORT=$(MONGO_PORT) $(VENV_BIN)/pytest -m integration
+
+test-e2e: install ## Start the whole stack, then send real images through the API (COUNT_REPO=mongo|postgres)
+	docker compose up -d --build --wait
+	E2E_BASE_URL=http://localhost:$${API_PORT:-8080} $(VENV_BIN)/pytest -m e2e
 
 # ---- Helpers ----
 

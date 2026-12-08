@@ -7,8 +7,10 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | *pending* |
-| 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | *pending* |
+| 18 | [End-to-end tests through the API](#18-end-to-end-tests-through-the-api) | 6a | *pending* |
+| 17 | [Code review and private-models design](#17-code-review-and-private-models-design) | 3, 5 | *pending* |
+| 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
+| 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | `23dd548` |
 | 14 | [`make services` runs on Compose; TF Serving warm-up](#14-make-services-runs-on-compose-tf-serving-warm-up) | 4 (setup) | `4851975` |
 | 13 | [Docker Compose for the whole stack; verified model download](#13-docker-compose-for-the-whole-stack-verified-model-download) | 4 (setup, security) | `e4b87ac` |
 | 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | `4cd3752` |
@@ -23,6 +25,79 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 18. End-to-end tests through the API
+
+**Problem.** The unit tests replace the model and the database with fakes, and the integration tests
+cover the database adapters on their own. Nothing tested the whole path, HTTP request to API to TF
+Serving with the real model to the database and back, except running it by hand.
+
+**Change.**
+- **`tests/e2e/test_api.py`** (new, 17 tests, marker `e2e`) sends the images in `resources/images`
+  through the running stack, as a client does:
+  - `/object-count` returns the model's counts per image (one cat; one person; a cup and a bowl at 0.9;
+    plus three dining tables at 0.7);
+  - the totals grow by exactly the counts of each request, and `/predictions` leaves them unchanged;
+  - `/predictions` returns class, score and a box inside the image; a lower threshold returns more
+    (cat and car at 0.5, cat only at 0.9); no threshold means 0.5;
+  - invalid threshold, a file that is not an image, and a missing file get `400` with a JSON error, on
+    both endpoints.
+- **`make test-e2e`** starts the whole stack (`docker compose up -d --build --wait`) and runs
+  `pytest -m e2e`; `make test-e2e COUNT_REPO=postgres` runs the same tests with the totals in PostgreSQL.
+  `E2E_BASE_URL` points the tests at another deployment.
+- **`pytest.ini`**: `pytest` on its own still runs only the unit tests; the `e2e` marker is registered.
+- **README**: new step 5 and a row in the Tasks table. **`docs/REVIEW.md`**: the missing end-to-end
+  test moves from the open findings to the fixed ones.
+
+**Decisions.**
+- **Expected counts come from the pinned model.** The model is checked by SHA-256 on download, so its
+  answers are fixed. Each threshold sits well away from every score (the nearest is the boy image's
+  "sports ball" at 0.50, which no test relies on), so the tests do not depend on rounding.
+- **Deltas, not absolute totals.** The stack keeps its totals in Docker volumes between runs, so the
+  tests compare totals before and after their own requests instead of wiping the database. They
+  assume no other client counts at the same time.
+- **Fail, not skip,** when the API cannot be reached, with the command that starts it, as the
+  integration tests do.
+
+**Verification.**
+- `make test-e2e`: 17 passed with MongoDB; `make test-e2e COUNT_REPO=postgres`: 17 passed with
+  PostgreSQL (the api container's `COUNT_REPO` confirmed as `postgres`).
+- **The tests can fail:** against the API running with the fake detector (which always answers one
+  cat), 4 of the 17 fail: the boy and food counts and the threshold filtering. With the stack stopped,
+  every test fails with "cannot reach the API ... Start the stack with `make up`".
+- `make test`: 142 passed; the e2e tests are deselected.
+
+**Files.** `tests/e2e/test_api.py` (new), `Makefile`, `pytest.ini`, `README.md`, `docs/REVIEW.md`
+
+---
+
+## 17. Code review and private-models design
+
+**Task.** Review the supplied code and propose improvements (Task 3), and describe the setup changes
+needed to use several internally trained models (Task 5).
+
+**Change.**
+- **`docs/REVIEW.md`**: the findings from reviewing and running the supplied code, grouped by area.
+  Each fixed finding points to the change above that fixed it. The open findings are listed with
+  their impact, a proposal and an effort estimate, followed by a proposed order.
+- **`docs/PRIVATE_MODELS.md`**: private, versioned model storage with credentials from the
+  environment; a committed manifest describing every model; TF Serving serving several models from
+  one configuration file, with version labels for rollout and rollback; a model parameter in the API;
+  totals stored per model; development and CI without access to the models; and the file-by-file
+  changes.
+- **README** links both documents.
+
+**Verification.**
+- Every change number cited in `docs/REVIEW.md` was checked against this file, and every open finding
+  against the current code.
+- The TF Serving details in `docs/PRIVATE_MODELS.md` (`--model_config_file`, `model_version_policy`,
+  `version_labels` and their restriction to loaded versions, `--model_config_file_poll_wait_seconds`,
+  the predict, status and metadata URLs, and the `b64` input encoding) were checked against TF
+  Serving's own documentation (`serving_config.md` and `api_rest.md`).
+
+**Files.** `docs/REVIEW.md` (new), `docs/PRIVATE_MODELS.md` (new), `README.md`
 
 ---
 

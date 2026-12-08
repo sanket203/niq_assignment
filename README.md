@@ -7,7 +7,9 @@ objects in the image, counts the ones scoring at or above the threshold, grouped
 `cup`), and returns those counts together with the running totals of every object counted so far.
 
 Changes made to the supplied code, with the reasoning and verification for each, are listed in
-[CHANGES.md](CHANGES.md).
+[CHANGES.md](CHANGES.md). The review of the supplied code, with the improvements still proposed, is in
+[docs/REVIEW.md](docs/REVIEW.md) (Task 3), and the changes needed to use several internally trained
+models are described in [docs/PRIVATE_MODELS.md](docs/PRIVATE_MODELS.md) (Task 5).
 
 ## Architecture
 
@@ -76,6 +78,7 @@ of `NAME=value` before a command.
 | `make services-down` | Stop the development services (keeps their stored totals) | `docker compose -f compose.dev.yaml down` |
 | `make services-reset` | Stop them and delete their stored totals | `docker compose -f compose.dev.yaml down -v` |
 | `make test-integration` | Start MongoDB and PostgreSQL, run the integration tests | `docker compose -f compose.dev.yaml up -d --wait mongo postgres` and `.venv/bin/pytest -m integration` |
+| `make test-e2e` | Start the whole stack, run the end-to-end tests through the API | `docker compose up -d --build --wait` and `.venv/bin/pytest -m e2e` |
 | `make call` | Send an image to a running API | `curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:5000/object-count` |
 | `make clean` | Remove caches and debug images | `rm -rf .pytest_cache tmp/debug` and the `__pycache__` folders |
 
@@ -202,6 +205,20 @@ adapters against them, including concurrent updates. Each test uses its own temp
 schema, so they never touch stored totals. If a database cannot be reached, the tests fail with the
 command that starts it. To use other servers, run `.venv/bin/pytest -m integration` with
 `POSTGRES_TEST_DSN`, `MONGO_TEST_HOST` and `MONGO_TEST_PORT` set.
+
+### 5. Run the end-to-end tests
+
+```bash
+make test-e2e                       # totals in MongoDB
+make test-e2e COUNT_REPO=postgres   # totals in PostgreSQL
+```
+
+This starts the whole stack in Docker (as `make up`) and sends the images in `resources/images` through
+the API to the real model and the database: the counts each image should give, totals growing by
+exactly those counts, `/predictions` leaving the totals alone, threshold filtering, and the `400`
+answers to invalid requests. Totals are kept between runs, so the tests check how much they grow, not
+their values. To test another deployment, run `.venv/bin/pytest -m e2e` with `E2E_BASE_URL` set
+(default `http://localhost:8080`).
 
 ### Cleaning up
 
