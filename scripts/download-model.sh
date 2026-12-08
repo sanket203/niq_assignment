@@ -4,7 +4,7 @@
 #   sh scripts/download-model.sh MODEL_DIR [MODEL_NAME]
 #
 # Writes MODEL_DIR/MODEL_NAME/1/saved_model.pb (the layout TF Serving expects) and does nothing if it
-# is already there. Used by `make model` and by the `model` service in compose.yaml.
+# is already there. Used by the `model` service in compose.yaml; can also be run by hand.
 #
 # download.tensorflow.org has no valid HTTPS certificate, so the archive is fetched over HTTPS from
 # the Cloud Storage bucket behind it; the SHA-256 check guards against a corrupted or altered file.

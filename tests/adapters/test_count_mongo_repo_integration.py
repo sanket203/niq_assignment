@@ -1,6 +1,7 @@
 """Integration tests for CountMongoDBRepo against a real MongoDB.
 
-Run with `make test-integration`, which starts MongoDB in Docker and sets MONGO_TEST_HOST and
+Run with `pytest -m integration`. They use the MongoDB from compose.dev.yaml
+(`docker compose -f compose.dev.yaml up -d --wait`), or the server in MONGO_TEST_HOST and
 MONGO_TEST_PORT. Each test uses its own throwaway database, dropped afterwards.
 """
 import os
@@ -9,6 +10,7 @@ import uuid
 
 import pytest
 from pymongo import MongoClient, monitoring
+from pymongo.errors import PyMongoError
 
 from counter.adapters.count_repo import CountMongoDBRepo
 from counter.domain.models import ObjectCount
@@ -16,12 +18,21 @@ from counter.domain.models import ObjectCount
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def server():
-    host = os.environ.get("MONGO_TEST_HOST")
-    if not host:
-        pytest.skip("MONGO_TEST_HOST is not set; run `make test-integration`")
-    return host, int(os.environ.get("MONGO_TEST_PORT", 27017))
+    """(host, port) of the server to test against; fails (not skips) if it cannot be reached."""
+    host = os.environ.get("MONGO_TEST_HOST", "localhost")
+    port = int(os.environ.get("MONGO_TEST_PORT", 27017))
+    client = MongoClient(host, port, serverSelectionTimeoutMS=3000)
+    try:
+        client.admin.command("ping")
+    except PyMongoError as error:
+        pytest.fail(f"cannot reach MongoDB at {host}:{port}: {error}\nStart it with "
+                    "`docker compose -f compose.dev.yaml up -d --wait`, or set MONGO_TEST_HOST/MONGO_TEST_PORT.",
+                    pytrace=False)
+    finally:
+        client.close()
+    return host, port
 
 
 @pytest.fixture

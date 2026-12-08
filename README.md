@@ -44,42 +44,58 @@ Class IDs are mapped to names using `counter/adapters/mscoco_label_map.json`.
 
 ## Prerequisites
 
-- **Python 3.10 or newer**
-- **GNU Make** and a **bash** shell (on Windows, use WSL or Git Bash)
-- **Docker**, only needed to run against the real services (`ENV=prod`)
-- **curl**, to download the model and call the API
+| To... | You need |
+|---|---|
+| Run the whole application with the real model | **Docker** with Compose |
+| Develop and run the tests | **Python 3.10 or newer**, and Docker for the real model and the databases |
+| Run the tasks below | **GNU Make** (included with macOS and most Linux distributions), and **curl** for `make call` |
 
-To run the whole application with the real model, **Docker with Compose is enough**: no Python, Make
-or bash needed, so this also works on Windows without WSL. See
-[Running everything in Docker](#running-everything-in-docker).
+There are two ways to run it:
 
-## Quick start
+- [Everything in Docker](#running-everything-in-docker): one command, the real model, nothing to install
+  but Docker.
+- [Locally, for development](#developing-locally): the API runs from your checkout, so a change only needs a
+  restart. The model and the databases run in Docker.
 
-All tasks are run through the `Makefile`. Run `make help` to list them.
+## Tasks
 
-```bash
-make test        # create the virtualenv, install dependencies, run the unit tests
-make run         # start the API on http://localhost:5000 using fakes (no Docker needed)
-```
+Every task is a `make` target; `make` on its own lists them. Each target runs one or two plain
+commands, shown below, so they also work without Make. On Windows, use `.venv\Scripts\` instead of
+`.venv/bin/`, and set a variable with `set NAME=value` (cmd) or `$env:NAME="value"` (PowerShell) instead
+of `NAME=value` before a command.
 
-In another terminal:
+| Target | What it does | Runs |
+|---|---|---|
+| `make up` | Build and start the whole stack; API on http://localhost:8080 | `docker compose up -d --build --wait` |
+| `make down` | Stop it (keeps the model and the stored totals) | `docker compose down` |
+| `make install` | Create `.venv` and install the dependencies | `python3 -m venv .venv` and `.venv/bin/pip install -r requirements.txt` |
+| `make test` | Unit tests, no services needed | `.venv/bin/pytest` |
+| `make run` | API on http://localhost:5000 with a fake detector and in-memory totals | `.venv/bin/python -m counter.entrypoints.webapp` |
+| `make services` | Start TF Serving, MongoDB and PostgreSQL for development | `docker compose -f compose.dev.yaml up -d --wait` |
+| `make run-prod` | API with the real model, totals in MongoDB (`COUNT_REPO=postgres` for PostgreSQL) | `ENV=prod POSTGRES_DSN=postgresql://counter:counter@localhost:5433/counter .venv/bin/python -m counter.entrypoints.webapp` |
+| `make services-down` | Stop the development services (keeps their stored totals) | `docker compose -f compose.dev.yaml down` |
+| `make services-reset` | Stop them and delete their stored totals | `docker compose -f compose.dev.yaml down -v` |
+| `make test-integration` | Start MongoDB and PostgreSQL, run the integration tests | `docker compose -f compose.dev.yaml up -d --wait mongo postgres` and `.venv/bin/pytest -m integration` |
+| `make call` | Send an image to a running API | `curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:5000/object-count` |
+| `make clean` | Remove caches and debug images | `rm -rf .pytest_cache tmp/debug` and the `__pycache__` folders |
 
-```bash
-make call IMAGE=resources/images/cat.jpg THRESHOLD=0.9
-```
+Settings go after the target and reach both Docker Compose and the application, for example
+`make up COUNT_REPO=postgres`, `make services TFS_PORT=8502` or `make run-prod DEBUG=true`. `make call`
+takes `URL` (default `http://localhost:5000`), `ENDPOINT` (`object-count` or `predictions`), `IMAGE`
+and `THRESHOLD`.
 
 ## Running everything in Docker
 
 `compose.yaml` runs the API with the real model, MongoDB and PostgreSQL:
 
 ```bash
-docker compose up -d --build --wait     # or: make up
-curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:8080/object-count
-docker compose down                     # or: make down
+make up
+make call URL=http://localhost:8080
+make down
 ```
 
 The first start downloads the model (180 MB, over HTTPS, checksum verified) into a Docker volume and
-takes about a minute; later starts reuse it. `make call PORT=8080 ...` also works against it.
+takes about a minute; later starts reuse it.
 
 | Service | What it runs |
 |---|---|
@@ -91,106 +107,112 @@ takes about a minute; later starts reuse it. `make call PORT=8080 ...` also work
 
 Only the API is published. TF Serving and the databases are reachable from the `api` container
 only, so the stack does not clash with services already running on this machine, including the
-development services started by `make services`. The API starts once TF Serving and both databases
-report healthy. The model volume (`object-counter-model`) is shared with `make services`, so it is
-downloaded once.
+[development services](#3-run-against-the-real-model-and-databases). The API starts once TF Serving and
+both databases report healthy. The model volume (`object-counter-model`) is shared with the development
+services, so it is downloaded once.
 
-Settings, from the shell or a `.env` file next to `compose.yaml`:
+Settings, after the target or from the shell or a `.env` file next to `compose.yaml`:
 
 ```bash
-COUNT_REPO=postgres docker compose up -d --wait   # store totals in PostgreSQL (default: mongo)
-API_PORT=9000 docker compose up -d --wait         # publish the API on another port (default: 8080)
-DEBUG=true docker compose up -d --wait            # write debug images inside the api container
+make up COUNT_REPO=postgres   # store totals in PostgreSQL (default: mongo)
+make up API_PORT=9000         # publish the API on another port (default: 8080)
+make up DEBUG=true            # write debug images inside the api container
 ```
 
-`MAX_UPLOAD_MB` and `TFS_TIMEOUT` are passed through as well. Stored totals survive
-`docker compose down`; `docker compose down -v` deletes them and the downloaded model.
+`MAX_UPLOAD_MB` and `TFS_TIMEOUT` are passed through as well. Stored totals survive `make down`;
+`docker compose down -v` deletes them and the downloaded model.
 
 The `tensorflow/serving` image is published for amd64 (Intel) only. On Apple Silicon, Docker runs it
 under emulation; this has not been tested.
 
-## Running with the real model and database
+## Developing locally
 
-To work on the code against the real services, run the services in Docker and the API from your
-checkout, so a change only needs a restart, not an image rebuild:
+All commands run from the repository root.
 
-```bash
-make services    # start TF Serving, MongoDB and PostgreSQL (first run downloads the model)
-make run-prod    # start the API with ENV=prod, storing totals in MongoDB
-make call IMAGE=resources/images/boy.jpg THRESHOLD=0.9   # in another terminal
-make services-down   # stop the services when done; stored totals are kept
-```
-
-To store the totals in PostgreSQL instead of MongoDB, start the API with:
+### 1. Set up Python and run the unit tests
 
 ```bash
-make run-prod COUNT_REPO=postgres
+make test
 ```
 
-`make services` starts the `tfserving`, `mongo` and `postgres` services of `compose.yaml`, with
-`compose.dev.yaml` publishing them on 127.0.0.1:
+This creates `.venv` with the first Python 3.10 or newer it finds (`make install PYTHON=/path/to/python`
+to choose one), installs the dependencies, and runs the unit tests. They need no external services:
+the detector and the database are replaced by fakes.
+
+### 2. Run the API with fakes
+
+```bash
+make run
+```
+
+This starts the API on http://localhost:5000 with `ENV=dev`: a fake detector that always finds one cat,
+and totals kept in memory. No Docker needed. In another terminal:
+
+```bash
+make call                         # POST /object-count
+make call ENDPOINT=predictions    # POST /predictions
+```
+
+On macOS, port 5000 is often taken by AirPlay Receiver; use `make run API_PORT=5055` and
+`make call URL=http://localhost:5055`. Stop the API with Ctrl+C.
+
+### 3. Run against the real model and databases
+
+Start TF Serving, MongoDB and PostgreSQL in Docker. The first start downloads the model (180 MB) and
+takes about half a minute; the command returns once all three are ready:
+
+```bash
+make services
+```
+
+Then start the API with the real model, storing the totals in MongoDB or PostgreSQL:
+
+```bash
+make run-prod                       # totals in MongoDB
+make run-prod COUNT_REPO=postgres   # totals in PostgreSQL
+```
+
+Stop the services when you are done:
+
+```bash
+make services-down    # keep the stored totals
+make services-reset   # delete them too
+```
+
+`compose.dev.yaml` runs the `tfserving`, `mongo` and `postgres` services defined in `compose.yaml`,
+published on 127.0.0.1 only:
 
 | Service | Host port | Notes |
 |---|---|---|
 | TF Serving | `TFS_PORT`, default 8501 | Ready once the model has answered a first prediction. |
 | MongoDB | `MONGO_PORT`, default 27017 | |
-| PostgreSQL | `POSTGRES_PORT`, default **5433** | Not 5432, to avoid clashing with a locally installed PostgreSQL. The `object_counts` table is created on first start. |
+| PostgreSQL | `POSTGRES_PORT`, default **5433** | Not 5432, to avoid clashing with a locally installed PostgreSQL. User, password and database are all `counter` (local only). The `object_counts` table is created on first start. |
 
 They run as a separate Compose project (`object-counter-dev`), so their containers and stored totals
-are independent of `make up`, and both can run at the same time. The make target returns once all three
-are ready. Running it again is safe. Stored totals are kept in Docker volumes until
-`make services-reset`.
+are independent of the full stack, and both can run at the same time.
 
-## Tests
+### 4. Run the integration tests
 
 ```bash
-make test               # unit tests; no external services needed
-make test-integration   # starts PostgreSQL and MongoDB in Docker and runs the integration tests against them
+make test-integration
 ```
 
-Integration tests are marked `@pytest.mark.integration`. They read the database from
-`POSTGRES_TEST_DSN` and are skipped when it is not set. Each test creates and drops its own temporary
-schema, so they never touch the application's data.
+This starts MongoDB and PostgreSQL if they are not running, then tests the MongoDB and PostgreSQL
+adapters against them, including concurrent updates. Each test uses its own temporary database or
+schema, so they never touch stored totals. If a database cannot be reached, the tests fail with the
+command that starts it. To use other servers, run `.venv/bin/pytest -m integration` with
+`POSTGRES_TEST_DSN`, `MONGO_TEST_HOST` and `MONGO_TEST_PORT` set.
 
-## Make targets
+### Cleaning up
 
-| Target | Description |
-|---|---|
-| `make install` | Create `.venv` and install `requirements.txt`. Re-runs only when `requirements.txt` changes. |
-| `make test` | Run the unit tests. |
-| `make test-integration` | Start PostgreSQL and MongoDB and run the integration tests against them. |
-| `make run` | Run the API with fakes (`ENV=dev`). |
-| `make run-prod` | Run the API against TensorFlow Serving, storing totals in `COUNT_REPO` (`mongo` or `postgres`). |
-| `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
-| `make up` / `make down` | Start / stop the whole stack in Docker (`compose.yaml`); API on port 8080. |
-| `make services` / `make services-up` | Start TensorFlow Serving, MongoDB and PostgreSQL in Docker (`compose.yaml` + `compose.dev.yaml`), published on 127.0.0.1. |
-| `make services-down` | Stop all three; stored totals are kept. |
-| `make services-reset` | Stop all three and delete their stored totals. |
-| `make tfserving-up` / `make tfserving-down` | Start / stop only TensorFlow Serving. |
-| `make mongo-up` / `make mongo-down` | Start / stop only MongoDB. |
-| `make postgres-up` / `make postgres-down` | Start / stop only PostgreSQL. |
-| `make clean` | Remove caches and debug images (`tmp/debug`). |
-| `make clean-all` | `clean`, plus remove the virtualenv and `tmp/model` (left by earlier versions, which downloaded the model there). |
+```bash
+make clean              # caches and debug images
+make services-reset     # development services and their totals
+docker compose down -v  # full stack, its totals and the downloaded model
+rm -rf .venv            # the virtualenv
+```
 
-### Configuration
-
-Make variables can be overridden on the command line, e.g. `make run PORT=8000` or
-`make install PYTHON=/usr/local/bin/python3.11`.
-
-| Variable | Default | Used by |
-|---|---|---|
-| `PYTHON` | First Python ≥ 3.10 found on `PATH` | `install` |
-| `IMAGE` | `resources/images/boy.jpg` | `call` |
-| `THRESHOLD` | `0.9` | `call` |
-| `ENDPOINT` | `object-count` | `call` |
-| `HOST` / `PORT` | `localhost` / `5000` | `call` |
-| `TFS_PORT` | `8501` | `services`, `tfserving-up`, `run-prod` |
-| `MONGO_PORT` | `27017` | `services`, `mongo-up`, `run-prod`, `test-integration` |
-| `POSTGRES_PORT` | `5433` | `services`, `postgres-up`, `run-prod`, `test-integration` |
-| `POSTGRES_PASSWORD` | `counter` (local containers only; user and database are `counter`) | `services`, `postgres-up`, `up` |
-| `POSTGRES_DSN` | Built from `POSTGRES_PASSWORD` and `POSTGRES_PORT` | `run-prod`, `test-integration` |
-| `COUNT_REPO` | `mongo` | `run-prod`, `up` |
-| `API_PORT` | `5000` for `run`/`run-prod`, `8080` for `up` | `run`, `run-prod`, `up` |
+## Configuration
 
 The application itself reads these environment variables (see `counter/config.py`):
 
@@ -266,7 +288,6 @@ Example:
 
 ```bash
 curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:5000/predictions
-# or: make call ENDPOINT=predictions IMAGE=resources/images/cat.jpg
 ```
 
 Response in `dev` mode:
@@ -308,8 +329,8 @@ the folder the app runs from): all predictions, and the predictions over the thr
 `DEBUG`:
 
 ```bash
-make run DEBUG=false                       # dev without debug images
-make run-prod DEBUG=true                   # real model, with debug images
+make run DEBUG=false                 # dev without debug images
+make run-prod DEBUG=true             # real model, with debug images
 ENV=prod DEBUG=true .venv/bin/python -m counter.entrypoints.main resources/images/cat.jpg 0.9
 ```
 
@@ -317,14 +338,15 @@ Each request overwrites the previous request's images. `make clean` removes them
 
 ## Troubleshooting
 
-- **`Python >= 3.10 not found`**: install a newer Python or pass `PYTHON=/path/to/python` to `make install`.
-- **Connection errors on Windows**: replace `localhost` with `127.0.0.1`, e.g. `make call HOST=127.0.0.1`.
-- **Port already in use**: change it, e.g. `make services TFS_PORT=8502` and then `make run-prod TFS_PORT=8502`.
-  Containers from older versions of this Makefile (`tfserving`, `test-mongo`, `counter-postgres`) hold
+- **Python too old**: the project needs Python 3.10 or newer. `make install` picks the newest one on
+  `PATH`; to choose another, run `rm -rf .venv` and then `make install PYTHON=/path/to/python3.11`.
+- **Connection errors on Windows**: replace `localhost` with `127.0.0.1` in the URLs.
+- **Port already in use**: choose other host ports and pass the same ones to every target, e.g.
+  `make services TFS_PORT=8502`, then `make run-prod TFS_PORT=8502`. The same works for `MONGO_PORT`
+  and `POSTGRES_PORT` (the Makefile builds `POSTGRES_DSN` from it). For the API, set `API_PORT`. On
+  macOS, port 5000 is often taken by AirPlay Receiver.
+  Containers from older versions of this project (`tfserving`, `test-mongo`, `counter-postgres`) hold
   the default ports; stop them with `docker stop tfserving test-mongo counter-postgres`.
-  The same works for `MONGO_PORT` and `POSTGRES_PORT`. For the API itself, set `API_PORT` (and `PORT` for
-  `make call`), e.g. `make run API_PORT=5055` and `make call PORT=5055`. On macOS, port 5000 is often taken
-  by AirPlay Receiver.
 - **Database schema**: the table is created only when the PostgreSQL container starts with an empty data
-  volume. After changing `db/postgres/`, run `make services-reset` (or `docker compose down -v` for
-  `make up`), or apply the SQL to the existing database yourself.
+  volume. After changing `db/postgres/`, recreate it with `make services-reset` and `make services`
+  (or `docker compose down -v` for the full stack), or apply the SQL to the existing database yourself.

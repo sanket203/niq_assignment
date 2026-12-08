@@ -1,6 +1,7 @@
 """Integration tests for CountPostgresRepo against a real PostgreSQL server.
 
-Run with `make test-integration`, which starts PostgreSQL in Docker and sets POSTGRES_TEST_DSN.
+Run with `pytest -m integration`. They use the PostgreSQL from compose.dev.yaml
+(`docker compose -f compose.dev.yaml up -d --wait`), or the server in POSTGRES_TEST_DSN.
 Each test gets its own temporary schema, so the tests never touch the application's data.
 """
 import os
@@ -19,13 +20,19 @@ from counter.domain.models import ObjectCount
 pytestmark = pytest.mark.integration
 
 SCHEMA_FILE = Path(__file__).parents[2] / "db" / "postgres" / "001_create_object_counts.sql"
+# The development database from compose.dev.yaml (local, throwaway credentials).
+DEFAULT_DSN = "postgresql://counter:counter@localhost:5433/counter"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def dsn():
-    dsn = os.environ.get("POSTGRES_TEST_DSN")
-    if not dsn:
-        pytest.skip("POSTGRES_TEST_DSN is not set; run `make test-integration`")
+    """The server to test against; fails (not skips) if it cannot be reached."""
+    dsn = os.environ.get("POSTGRES_TEST_DSN", DEFAULT_DSN)
+    try:
+        psycopg.connect(dsn, connect_timeout=3).close()
+    except psycopg.OperationalError as error:
+        pytest.fail(f"cannot reach PostgreSQL: {error}\nStart it with "
+                    "`docker compose -f compose.dev.yaml up -d --wait`, or set POSTGRES_TEST_DSN.", pytrace=False)
     return dsn
 
 

@@ -1,130 +1,81 @@
-# Object Counter - task runner
-# Run `make help` to list the available targets.
+# Object Counter - task runner. Run `make` or `make help` to list the targets.
+#
+# Each target is one or two commands over Docker Compose, pytest and Python; the README lists them,
+# so they can also be run without Make (e.g. on Windows). Settings are passed through, e.g.
+#   make up COUNT_REPO=postgres      make services TFS_PORT=8502      make run-prod DEBUG=true
 
-SHELL := /bin/bash
-
-# ---- Configuration (override on the command line, e.g. `make run PORT=8000`) ----
-
-# First Python >= 3.10 found on PATH; override with `make install PYTHON=/path/to/python`.
+# First Python >= 3.10 on PATH; override with `make install PYTHON=/path/to/python`.
 PYTHON ?= $(shell for p in python3.13 python3.12 python3.11 python3.10 python3; do \
-	command -v $$p >/dev/null 2>&1 && $$p -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
-	&& { command -v $$p; break; }; done)
+    command -v $$p >/dev/null 2>&1 && $$p -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
+    && { command -v $$p; break; }; done)
+VENV_BIN := .venv/bin
 
-VENV        := .venv
-VENV_BIN    := $(VENV)/bin
-export PYTHONPATH := .
-
-# Host ports of the development services started by `make services` (compose.dev.yaml reads them).
-TFS_PORT      ?= 8501
-MONGO_PORT    ?= 27017
-# 5433, not 5432, so it does not clash with a locally installed PostgreSQL.
-POSTGRES_PORT ?= 5433
-# Throwaway local credentials (user and database are both `counter`, see compose.yaml); real
-# deployments pass their own POSTGRES_DSN.
+# Development services (compose.dev.yaml). Their ports are also read by compose.dev.yaml itself.
+DEV_COMPOSE       := docker compose -f compose.dev.yaml
+MONGO_PORT        ?= 27017
+POSTGRES_PORT     ?= 5433
 POSTGRES_PASSWORD ?= counter
 POSTGRES_DSN      ?= postgresql://counter:$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/counter
-export TFS_PORT MONGO_PORT POSTGRES_PORT POSTGRES_PASSWORD
 
-# The services of compose.yaml with their ports published (compose.dev.yaml), as a separate project
-# so they never touch the stack started by `make up`.
-COMPOSE_DEV := docker compose -p object-counter-dev -f compose.yaml -f compose.dev.yaml
-
-# Count repository used by `make run-prod`: mongo or postgres.
-COUNT_REPO ?= mongo
-
-IMAGE     ?= resources/images/boy.jpg
-THRESHOLD ?= 0.9
+# `make call`: send an image to a running API (the Docker stack listens on 8080).
+URL       ?= http://localhost:5000
 ENDPOINT  ?= object-count
-HOST      ?= localhost
-PORT      ?= 5000
+IMAGE     ?= resources/images/cat.jpg
+THRESHOLD ?= 0.9
 
 .DEFAULT_GOAL := help
-.PHONY: help install test test-integration run run-prod services services-up services-down \
-	services-reset tfserving-up tfserving-down mongo-up mongo-down postgres-up postgres-down call clean clean-all up down
+.PHONY: help up down install test run services run-prod services-down services-reset \
+    test-integration call clean
 
-help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
-		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
-
-# ---- Python environment ----
-
-$(VENV_BIN)/activate: requirements.txt
-	@test -n "$(PYTHON)" || { echo "Error: Python >= 3.10 not found. Install it or pass PYTHON=/path/to/python"; exit 1; }
-	@echo "Creating virtualenv with $(PYTHON)"
-	$(PYTHON) -m venv $(VENV)
-	$(VENV_BIN)/pip install --quiet --upgrade pip
-	$(VENV_BIN)/pip install --quiet -r requirements.txt
-	@touch $(VENV_BIN)/activate
-
-install: $(VENV_BIN)/activate ## Create the virtualenv and install dependencies
-
-test: install ## Run the unit tests (no external services needed)
-	$(VENV_BIN)/pytest -m "not integration"
-
-test-integration: install postgres-up mongo-up ## Run the integration tests against PostgreSQL and MongoDB in Docker
-	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_HOST=localhost MONGO_TEST_PORT=$(MONGO_PORT) \
-		$(VENV_BIN)/pytest -m integration
-
-# ---- Running the application ----
-
-run: install ## Run the API with fake detector and in-memory repo (ENV=dev)
-	ENV=dev $(VENV_BIN)/python -m counter.entrypoints.webapp
-
-run-prod: install ## Run the API against TF Serving and COUNT_REPO=mongo|postgres (start them with `make services`)
-	ENV=prod COUNT_REPO=$(COUNT_REPO) TFS_PORT=$(TFS_PORT) MONGO_PORT=$(MONGO_PORT) POSTGRES_DSN=$(POSTGRES_DSN) \
-		$(VENV_BIN)/python -m counter.entrypoints.webapp
-
-call: ## Send an image to the running API (IMAGE=..., THRESHOLD=..., ENDPOINT=object-count|predictions)
-	@curl -sS -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/$(ENDPOINT)
+help: ## List the targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-17s %s\n", $$1, $$2}'
 
 # ---- Everything in Docker (compose.yaml) ----
 
-up: ## Build and start the whole stack in Docker; API on http://localhost:8080 (API_PORT, COUNT_REPO, DEBUG)
+up: ## Build and start the whole stack; API on http://localhost:8080 (COUNT_REPO, API_PORT, DEBUG)
 	docker compose up -d --build --wait
 
-down: ## Stop the Docker stack (keeps the model and stored totals; `docker compose down -v` deletes them)
+down: ## Stop the whole stack (keeps the model and the stored totals)
 	docker compose down
 
-# ---- Development services (compose.yaml + compose.dev.yaml) ----
-# The first start downloads the model (HTTPS, SHA-256 checked) into the `object-counter-model` volume,
-# shared with `make up`. Stored totals are kept in volumes until `make services-reset`.
+# ---- Local development ----
 
-services: services-up ## Alias for services-up
+$(VENV_BIN)/activate: requirements.txt
+	@test -n "$(PYTHON)" || { echo "Python 3.10 or newer not found; pass PYTHON=/path/to/python"; exit 1; }
+	$(PYTHON) -m venv .venv
+	$(VENV_BIN)/pip install -r requirements.txt
+	@touch $@
 
-services-up: ## Start TF Serving, MongoDB and PostgreSQL on 127.0.0.1 (TFS_PORT, MONGO_PORT, POSTGRES_PORT) and wait until ready
-	$(COMPOSE_DEV) up -d --wait tfserving mongo postgres
+install: $(VENV_BIN)/activate ## Create .venv and install the dependencies (again when requirements.txt changes)
+
+test: install ## Run the unit tests (no services needed)
+	$(VENV_BIN)/pytest
+
+run: install ## Run the API on http://localhost:5000 with a fake detector and in-memory totals
+	$(VENV_BIN)/python -m counter.entrypoints.webapp
+
+services: ## Start TF Serving, MongoDB and PostgreSQL in Docker and wait until they are ready
+	$(DEV_COMPOSE) up -d --wait
+
+run-prod: install ## Run the API with the real model; totals in MongoDB, or COUNT_REPO=postgres (needs `make services`)
+	ENV=prod POSTGRES_DSN=$(POSTGRES_DSN) $(VENV_BIN)/python -m counter.entrypoints.webapp
 
 services-down: ## Stop the development services (keeps their stored totals)
-	$(COMPOSE_DEV) down
+	$(DEV_COMPOSE) down
 
 services-reset: ## Stop the development services and delete their stored totals
-	$(COMPOSE_DEV) down
-	docker volume rm -f object-counter-dev_mongo-data object-counter-dev_postgres-data
+	$(DEV_COMPOSE) down -v
 
-tfserving-up: ## Start only TensorFlow Serving (downloads the model on first start)
-	$(COMPOSE_DEV) up -d --wait tfserving
+test-integration: install ## Start MongoDB and PostgreSQL, then run the integration tests against them
+	$(DEV_COMPOSE) up -d --wait mongo postgres
+	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_PORT=$(MONGO_PORT) $(VENV_BIN)/pytest -m integration
 
-tfserving-down: ## Stop TensorFlow Serving
-	$(COMPOSE_DEV) stop tfserving
+# ---- Helpers ----
 
-mongo-up: ## Start only MongoDB and wait until it is ready
-	$(COMPOSE_DEV) up -d --wait mongo
-
-mongo-down: ## Stop MongoDB
-	$(COMPOSE_DEV) stop mongo
-
-# The SQL files in db/postgres are run by the image on first start (empty volume), creating the table.
-postgres-up: ## Start only PostgreSQL and wait until it is ready
-	$(COMPOSE_DEV) up -d --wait postgres
-
-postgres-down: ## Stop PostgreSQL
-	$(COMPOSE_DEV) stop postgres
-
-# ---- Housekeeping ----
+call: ## Send an image to a running API (URL, ENDPOINT=object-count|predictions, IMAGE, THRESHOLD)
+	curl -sS -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" $(URL)/$(ENDPOINT)
+	@echo
 
 clean: ## Remove caches and debug images
 	rm -rf .pytest_cache tmp/debug
-	find . -path ./$(VENV) -prune -o -name '__pycache__' -type d -exec rm -rf {} +
-
-clean-all: clean ## Also remove the virtualenv and tmp/model (where earlier versions downloaded the model)
-	rm -rf $(VENV) tmp/model
+	find counter tests -name __pycache__ -type d -prune -exec rm -rf {} +

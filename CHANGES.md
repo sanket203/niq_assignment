@@ -7,7 +7,9 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 14 | [`make services` runs on Compose; TF Serving warm-up](#14-make-services-runs-on-compose-tf-serving-warm-up) | 4 (setup) | *pending* |
+| 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | *pending* |
+| 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | *pending* |
+| 14 | [`make services` runs on Compose; TF Serving warm-up](#14-make-services-runs-on-compose-tf-serving-warm-up) | 4 (setup) | `4851975` |
 | 13 | [Docker Compose for the whole stack; verified model download](#13-docker-compose-for-the-whole-stack-verified-model-download) | 4 (setup, security) | `e4b87ac` |
 | 12 | [Accept any image mode; 20× faster pixel conversion](#12-accept-any-image-mode-20-faster-pixel-conversion) | 4 (bug fix, performance) | `4cd3752` |
 | 11 | [API security: local bind, no debugger, upload limit, TF Serving timeout](#11-api-security-local-bind-no-debugger-upload-limit-tf-serving-timeout) | 4 (improvement) | `1380043` |
@@ -21,6 +23,88 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 16. Thin Makefile over Compose
+
+**Problem.** The Makefile had grown to 130 lines: a start and a stop target for every service, its own
+copy of the Compose project name and port settings, and a second set of defaults to keep in step with
+`compose.yaml`. The README described the same steps separately, so a reader could not see which command
+each target ran.
+
+**Change.**
+- **`Makefile` rewritten** with 13 targets, each one or two commands over Compose, pytest and Python:
+  `up`/`down` (whole stack), `install`/`test`/`run`, `services`/`run-prod`/`services-down`/`services-reset`
+  (development services), `test-integration`, `call` and `clean`. `make` on its own lists them.
+- **Settings pass straight through.** Make passes variables given on the command line to the commands it
+  runs, so `make up COUNT_REPO=postgres` reaches Compose and `make services TFS_PORT=8502` reaches
+  `compose.dev.yaml`. The Makefile builds `POSTGRES_DSN` from `POSTGRES_PORT`, so changing that port is
+  one setting, not two.
+- **`make install`** picks the first Python 3.10 or newer on `PATH` (or `PYTHON=...`) and reinstalls
+  only when `requirements.txt` changes.
+- **`make test-integration`** starts only MongoDB and PostgreSQL before running the tests: they do not
+  need TF Serving, so the model download is skipped.
+- **README**: a new "Tasks" section lists every target next to the plain command it runs, so the
+  commands are visible and also work without Make (e.g. on Windows). The Docker and local-development
+  sections, cleaning up, debug images and troubleshooting use the targets.
+
+**Decisions.**
+- **Compose owns the services; the Makefile only names commands.** Service definitions, ports and
+  defaults live in the Compose files, and `pytest.ini` chooses unit or integration tests, so the
+  Makefile has almost nothing to keep in step. It is 81 lines, down from 130, with no per-service
+  targets.
+- **GNU Make 3.81 compatible** (the version macOS ships): no newer features.
+
+**Verification.**
+- `make help` lists the 13 targets; `make test`: 142 passed.
+- `make services`, then `make test-integration`: 10 passed.
+- `make run-prod COUNT_REPO=postgres API_PORT=5055`, then `make call` to both endpoints: the real model
+  answered and the counts appeared in the `object_counts` table, showing the settings reached the API.
+- `make -n` with `POSTGRES_PORT=5434` shows the new port in `POSTGRES_DSN` for `run-prod` and
+  `test-integration`.
+- `make up`, `make call URL=http://localhost:8080`, `make down`: the whole stack built, answered and
+  stopped. `make clean` deleted the caches.
+
+**Files.** `Makefile`, `README.md`
+
+---
+
+## 15. Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default
+
+**Problem.** Starting the development services took
+`docker compose -p object-counter-dev -f compose.yaml -f compose.dev.yaml up -d --wait tfserving mongo postgres`.
+The integration tests needed the database addresses passed in, and skipped when a database could not
+be reached, which looks like a pass.
+
+**Change.**
+- **`compose.dev.yaml` is a standalone file.** Each service `extends` the same service in
+  `compose.yaml` and adds its port, and the file sets the project name `object-counter-dev`. Starting
+  the development services is `docker compose -f compose.dev.yaml up -d --wait`. The services are
+  still defined only in `compose.yaml`.
+- **`pytest` runs the unit tests by default** (`addopts = -m "not integration"` in `pytest.ini`);
+  `pytest -m integration` runs the integration tests.
+- **The integration tests find the development services by themselves.** They default to
+  `localhost:27017` and `postgresql://counter:counter@localhost:5433/counter` (the ports of
+  `compose.dev.yaml`). `POSTGRES_TEST_DSN`, `MONGO_TEST_HOST` and `MONGO_TEST_PORT` still override them.
+- **They fail instead of skipping** when a database cannot be reached, with the command that starts it.
+  Asking for `-m integration` and getting skipped tests would look like a pass.
+- **README**: "Running everything in Docker" and "Developing locally" in numbered steps (set up Python,
+  unit tests, API with fakes, real model and databases, integration tests), plus cleaning up. The
+  Windows differences (`.venv\Scripts\` and how to set an environment variable) are noted.
+
+**Verification.**
+- Both Compose files validate. `compose.dev.yaml` took over the running development containers and
+  their data volumes unchanged (same project and volume names).
+- Following the README in a fresh copy of the repository with a new virtualenv: unit tests 142
+  passed; the API with fakes answers; with `ENV=prod` it counts with the real model into MongoDB, and
+  with `COUNT_REPO=postgres` into PostgreSQL; `pytest -m integration` 10 passed.
+- With the databases unreachable, the 10 integration tests error with "cannot reach MongoDB/PostgreSQL"
+  and the command that starts them.
+
+**Files.** `compose.dev.yaml`, `compose.yaml`, `pytest.ini`, `scripts/download-model.sh`,
+`tests/adapters/test_count_postgres_repo.py`, `tests/adapters/test_count_mongo_repo_integration.py`,
+`README.md`
 
 ---
 

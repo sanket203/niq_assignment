@@ -1,6 +1,6 @@
 # The whole stack in Docker: the API with the real model, MongoDB and PostgreSQL.
 #
-#   docker compose up -d --build --wait        # or: make up
+#   docker compose up -d --build --wait
 #   curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:8080/object-count
 #   docker compose down                        # add -v to also delete the model and the stored totals
 #
@@ -56,7 +56,7 @@ services:
   postgres:
     image: postgres:17
     environment:
-      # Local, throwaway credentials, as in the Makefile; the database is not published to the host.
+      # Local, throwaway credentials; the database is not published to the host.
       POSTGRES_USER: counter
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-counter}
       POSTGRES_DB: counter
@@ -100,6 +100,6 @@ services:
 
 volumes:
   model:
-    name: object-counter-model  # fixed name: shared with `make services` (project object-counter-dev)
+    name: object-counter-model  # fixed name: shared with compose.dev.yaml, so the model is downloaded once
   mongo-data:
   postgres-data:
