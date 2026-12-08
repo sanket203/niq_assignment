@@ -19,12 +19,17 @@ The code is split into three layers:
 - **entrypoints** (`counter/entrypoints`): the Flask API (`webapp.py`) and a command-line runner
   (`main.py`). They receive requests, call the domain, and return responses.
 
-`counter/config.py` wires adapters to the domain based on the `ENV` environment variable:
+`counter/config.py` is the only module that knows the concrete adapters. The object detector and the
+count repository are chosen independently, through `OBJECT_DETECTOR` and `COUNT_REPO`. `ENV` is a
+shortcut that sets defaults for both:
 
-| `ENV`           | Object detector       | Count repository   | External services needed |
-|-----------------|-----------------------|--------------------|--------------------------|
-| `dev` (default) | `FakeObjectDetector`  | `CountInMemoryRepo`| None                     |
-| `prod`          | `TFSObjectDetector`   | `CountMongoDBRepo` | TensorFlow Serving, MongoDB |
+| `ENV`           | `OBJECT_DETECTOR` default         | `COUNT_REPO` default           | External services needed |
+|-----------------|-----------------------------------|--------------------------------|--------------------------|
+| `dev` (default) | `fake` (`FakeObjectDetector`)     | `memory` (`CountInMemoryRepo`) | None                     |
+| `prod`          | `tfs` (`TFSObjectDetector`)       | `mongo` (`CountMongoDBRepo`)   | TensorFlow Serving, MongoDB |
+
+An explicit value overrides the `ENV` default. For example, `ENV=prod COUNT_REPO=memory` uses the real
+model without MongoDB. Unknown values stop the application at startup with a message listing the valid ones.
 
 The model is **SSD MobileNet v2 trained on COCO** (`ssd_mobilenet_v2_coco_2018_03_29`) from the
 [TensorFlow 1 Detection Model Zoo](https://github.com/tensorflow/models/blob/master/research/object_detection/g3doc/tf1_detection_zoo.md).
@@ -102,7 +107,9 @@ The application itself reads these environment variables (see `counter/config.py
 
 | Variable | Default |
 |---|---|
-| `ENV` | `dev` |
+| `ENV` | `dev` (`dev` or `prod`, case-insensitive) |
+| `OBJECT_DETECTOR` | From `ENV` (`fake` or `tfs`) |
+| `COUNT_REPO` | From `ENV` (`memory` or `mongo`) |
 | `TFS_HOST` / `TFS_PORT` | `localhost` / `8501` |
 | `MONGO_HOST` / `MONGO_PORT` / `MONGO_DB` | `localhost` / `27017` / `prod_counter` |
 | `MODEL_NAME` | `ssd_mobilenet_v2` |
