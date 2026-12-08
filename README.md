@@ -6,6 +6,9 @@ The application is a Flask API that receives an image and a confidence threshold
 objects in the image, counts the ones scoring at or above the threshold, grouped by class (e.g. `cat`,
 `cup`), and returns those counts together with the running totals of every object counted so far.
 
+Changes made to the supplied code, with the reasoning and verification for each, are listed in
+[CHANGES.md](CHANGES.md).
+
 ## Architecture
 
 The code is split into three layers:
