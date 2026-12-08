@@ -30,6 +30,7 @@ NUM_CORES ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 
 IMAGE     ?= resources/images/boy.jpg
 THRESHOLD ?= 0.9
+ENDPOINT  ?= object-count
 HOST      ?= localhost
 PORT      ?= 5000
 
@@ -64,8 +65,8 @@ run: install ## Run the API with fake detector and in-memory repo (ENV=dev)
 run-prod: install ## Run the API against TF Serving and MongoDB (start them with `make services`)
 	ENV=prod TFS_PORT=$(TFS_PORT) MONGO_PORT=$(MONGO_PORT) $(VENV_BIN)/python -m counter.entrypoints.webapp
 
-call: ## Send an image to the running API (IMAGE=..., THRESHOLD=...)
-	curl -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/object-count
+call: ## Send an image to the running API (IMAGE=..., THRESHOLD=..., ENDPOINT=object-count|predictions)
+	@curl -sS -F "threshold=$(THRESHOLD)" -F "file=@$(IMAGE)" http://$(HOST):$(PORT)/$(ENDPOINT)
 
 # ---- Model ----
 

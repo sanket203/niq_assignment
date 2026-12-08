@@ -81,7 +81,7 @@ existing model is not downloaded again and running containers are left as they a
 | `make test` | Run the test suite with pytest. |
 | `make run` | Run the API with fakes (`ENV=dev`). |
 | `make run-prod` | Run the API against TensorFlow Serving and MongoDB (`ENV=prod`). |
-| `make call` | Send `IMAGE` with `THRESHOLD` to the running API. |
+| `make call` | Send `IMAGE` with `THRESHOLD` to `ENDPOINT` (`object-count` or `predictions`) of the running API. |
 | `make model` | Download the model into `tmp/model`. |
 | `make services` / `make services-up` | Start TensorFlow Serving and MongoDB in Docker. |
 | `make services-down` | Stop both containers. |
@@ -100,6 +100,7 @@ Make variables can be overridden on the command line, e.g. `make run PORT=8000` 
 | `PYTHON` | First Python ≥ 3.10 found on `PATH` | `install` |
 | `IMAGE` | `resources/images/boy.jpg` | `call` |
 | `THRESHOLD` | `0.9` | `call` |
+| `ENDPOINT` | `object-count` | `call` |
 | `HOST` / `PORT` | `localhost` / `5000` | `call` |
 | `TFS_PORT` | `8501` | `tfserving-up`, `run-prod` |
 | `MONGO_PORT` | `27017` | `mongo-up`, `run-prod` |
@@ -119,14 +120,25 @@ The application itself reads these environment variables (see `counter/config.py
 
 ## API
 
-### `POST /object-count`
-
-Multipart form fields:
+Both endpoints take the same multipart form fields:
 
 | Field | Required | Description |
 |---|---|---|
 | `file` | yes | The image to analyse (JPEG, RGB). |
-| `threshold` | no | Minimum confidence score, between 0 and 1. Defaults to `0.5`. |
+| `threshold` | no | Minimum confidence score, between 0 and 1 inclusive. Defaults to `0.5`. Predictions scoring at or above it are kept. |
+
+Invalid requests get a `400` with a JSON error, for example:
+
+```json
+{"error": "threshold must be between 0 and 1, got '1.5'"}
+```
+
+A request is invalid when `file` is missing or is not an image, or when `threshold` is not a number
+between 0 and 1.
+
+### `POST /object-count`
+
+Counts the objects in the image per class and adds them to the stored totals.
 
 Example:
 
@@ -145,6 +157,35 @@ Response in `dev` mode (the fake detector always returns one cat):
 
 `current_objects` holds the counts for this image; `total_objects` holds the running totals across all
 requests, kept in the configured count repository.
+
+### `POST /predictions`
+
+Returns every object detected in the image with its class, confidence score and bounding box. It does
+not change the stored totals.
+
+Example:
+
+```bash
+curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:5000/predictions
+# or: make call ENDPOINT=predictions IMAGE=resources/images/cat.jpg
+```
+
+Response in `dev` mode:
+
+```json
+{
+  "predictions": [
+    {
+      "class_name": "cat",
+      "score": 0.999190748,
+      "box": {"xmin": 0.367288858, "ymin": 0.278333426, "xmax": 0.735821366, "ymax": 0.6988855}
+    }
+  ]
+}
+```
+
+Box coordinates are fractions of the image width (`x`) and height (`y`), from 0 to 1, with the origin
+at the top-left corner. An empty `predictions` list means nothing reached the threshold.
 
 ## Command-line runner
 

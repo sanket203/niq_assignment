@@ -1,42 +1,99 @@
 import io
-import json
+from pathlib import Path
 
 import pytest
 
-from pathlib import Path
 from counter.entrypoints.webapp import create_app
+
+ENDPOINTS = ['/object-count', '/predictions']
+
+# What FakeObjectDetector returns for any image.
+FAKE_CAT = {
+    'class_name': 'cat',
+    'score': 0.999190748,
+    'box': {'xmin': 0.367288858, 'ymin': 0.278333426, 'xmax': 0.735821366, 'ymax': 0.6988855},
+}
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv('ENV', 'dev')
+    monkeypatch.delenv('OBJECT_DETECTOR', raising=False)
+    monkeypatch.delenv('COUNT_REPO', raising=False)
     app = create_app()
     app.config['TESTING'] = True
     with app.test_client() as client:
         yield client
 
-@pytest.fixture
-def image_path():
-    ref_dir = Path(__file__).parent
-    return ref_dir.parent.parent / "resources" / "images" / "boy.jpg"
+
+def image_file(name='boy.jpg'):
+    image_path = Path(__file__).parents[2] / 'resources' / 'images' / name
+    return io.BytesIO(image_path.read_bytes()), name
 
 
-def test_object_detection(client, image_path):
-    # Load the image from the path resource/boy.jpg
-    with open(image_path, 'rb') as f:
-        image_data = f.read()
-    image = io.BytesIO(image_data)
+def post(client, endpoint, **form):
+    return client.post(endpoint, data=form, content_type='multipart/form-data')
 
-    data = {
-        'threshold': '0.9',
-        'model_name': 'ssd_mobilenet_v2',
-    }
-    data['file'] = (image, 'test.jpg')
 
-    # Make a test request to the object_detection endpoint
-    response = client.post('/object-count', data = data,
-        content_type='multipart/form-data', buffered=True)
+def test_object_count_returns_current_and_total_counts(client):
+    response = post(client, '/object-count', threshold='0.9', file=image_file())
 
-    # Check that the count_action was called with the correct arguments and
-    # and status code is correct(Integration test)
     assert response.status_code == 200
-    assert json.loads(response.data) != None
+    assert response.get_json() == {
+        'current_objects': [{'object_class': 'cat', 'count': 1}],
+        'total_objects': [{'object_class': 'cat', 'count': 1}],
+    }
+
+
+def test_predictions_returns_predictions_over_threshold(client):
+    response = post(client, '/predictions', threshold='0.9', file=image_file())
+
+    assert response.status_code == 200
+    assert response.get_json() == {'predictions': [FAKE_CAT]}
+
+
+def test_predictions_returns_empty_list_when_nothing_passes_threshold(client):
+    response = post(client, '/predictions', threshold='1', file=image_file())
+
+    assert response.status_code == 200
+    assert response.get_json() == {'predictions': []}
+
+
+def test_predictions_does_not_change_stored_counts(client):
+    assert post(client, '/predictions', threshold='0.5', file=image_file()).status_code == 200
+
+    response = post(client, '/object-count', threshold='0.5', file=image_file())
+
+    assert response.get_json()['total_objects'] == [{'object_class': 'cat', 'count': 1}]
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+def test_threshold_defaults_to_one_half(client, endpoint):
+    response = post(client, endpoint, file=image_file())
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+@pytest.mark.parametrize('threshold', ['abc', '', '1.5', '-0.1', 'nan'])
+def test_invalid_threshold_is_rejected(client, endpoint, threshold):
+    response = post(client, endpoint, threshold=threshold, file=image_file())
+
+    assert response.status_code == 400
+    assert 'threshold' in response.get_json()['error']
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+def test_missing_file_is_rejected(client, endpoint):
+    response = post(client, endpoint, threshold='0.5')
+
+    assert response.status_code == 400
+    assert "'file'" in response.get_json()['error']
+
+
+@pytest.mark.parametrize('endpoint', ENDPOINTS)
+def test_non_image_file_is_rejected(client, endpoint):
+    response = post(client, endpoint, threshold='0.5', file=(io.BytesIO(b'not an image'), 'notes.txt'))
+
+    assert response.status_code == 400
+    assert response.get_json() == {'error': 'file is not a valid image'}

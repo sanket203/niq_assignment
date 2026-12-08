@@ -7,9 +7,70 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
+| 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | *pending* |
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 4. `POST /predictions` endpoint and request validation
+
+**Task.** Add an endpoint that receives an image and a threshold and returns the predictions
+(class, score, box) that pass the threshold.
+
+**Change.**
+- **New use case `FindDetectedObjects`** (`counter/domain/actions.py`): detect, then keep predictions
+  scoring at or above the threshold. It depends only on an `ObjectDetector`.
+- **`CountDetectedObjects` now uses `FindDetectedObjects`** instead of repeating detect and filter.
+  Its constructor and behaviour are unchanged.
+- **`config.get_find_action()`** builds the new use case from the configured detector.
+- **New route `POST /predictions`** returns `{"predictions": [{"class_name", "score", "box"}, ...]}`.
+- **Shared request parsing for both endpoints**, rejecting invalid input with `400` and a JSON
+  error instead of `500` or a silent empty result:
+
+  | Input | Before | After |
+  |---|---|---|
+  | `threshold=abc` or empty | 500 | 400 `threshold must be a number, got 'abc'` |
+  | `threshold=1.5`, `-0.1` | 200, silently empty or everything | 400 `threshold must be between 0 and 1, got '1.5'` |
+  | `threshold=nan` | 200, silently empty | 400 (NaN fails every comparison, so the range check rejects it) |
+  | Missing `file` | 400 HTML page | 400 `an image must be uploaded in the 'file' field` |
+  | Non-image file | 500 | 400 `file is not a valid image` |
+
+- **All HTTP errors return JSON** (including 404 and 405), through one error handler.
+- The handler for `/object-count` was renamed from `object_detection` to `count_objects` to match its route.
+- `make call` takes `ENDPOINT=object-count|predictions`, and no longer prints curl's progress bar.
+
+**Decisions.**
+- **`/predictions` does not update the stored counts.** It answers "what is in this image?" and has no
+  side effects. If it also counted, a client calling both endpoints for one image would count it twice.
+  The use case therefore gets no repository.
+- **Composition, not inheritance**, to share detect-and-filter. Counting is "find, then count", so
+  `CountDetectedObjects` holds a `FindDetectedObjects`.
+- **The predictions list is wrapped in an object** (`{"predictions": [...]}`), not returned as a bare
+  JSON array. Fields such as the model name or the threshold used can then be added later without
+  breaking clients.
+- **Threshold is inclusive (`score >= threshold`).** The assignment says predictions that *exceed*
+  the threshold, which strictly means `>`. The existing behaviour and its test use `>=`, and both
+  endpoints share it, so it was kept. The difference only matters for a score exactly equal to the
+  threshold.
+
+**Verification.**
+- `tests/domain/test_actions.py`: 3 new tests for `FindDetectedObjects`. The detector mock now uses
+  `spec=ObjectDetector`, so it rejects methods the port does not define.
+- `tests/entrypoints/test_webapp.py` was rewritten (1 test → 20):
+  - The old test asserted only `response != None`. It now checks the exact response body.
+  - Covers both endpoints, `/predictions` not changing the totals, the default threshold, and every
+    invalid input above on both endpoints.
+  - The client fixture sets `ENV=dev`, so the tests no longer depend on the developer's shell.
+- Run against the previous `webapp.py`, 17 of the 20 web tests fail. One test still passed for the
+  wrong reason (the missing route returned 404, so nothing was counted), and was fixed to assert that
+  the `/predictions` call succeeds.
+- Both endpoints were called over real HTTP with `make call` against a running dev server.
+- Not yet run against the real model (`ENV=prod`).
+
+**Files.** `counter/domain/actions.py`, `counter/config.py`, `counter/entrypoints/webapp.py`,
+`tests/domain/test_actions.py`, `tests/entrypoints/test_webapp.py`, `Makefile`, `README.md`
 
 ---
 

@@ -13,7 +13,7 @@ from typing import Callable, TypeVar
 
 from counter.adapters.count_repo import CountInMemoryRepo, CountMongoDBRepo
 from counter.adapters.object_detector import FakeObjectDetector, TFSObjectDetector
-from counter.domain.actions import CountDetectedObjects
+from counter.domain.actions import CountDetectedObjects, FindDetectedObjects
 from counter.domain.ports import ObjectCountRepo, ObjectDetector
 
 T = TypeVar("T")
@@ -73,3 +73,7 @@ def get_count_repo() -> ObjectCountRepo:
 
 def get_count_action() -> CountDetectedObjects:
     return CountDetectedObjects(get_object_detector(), get_count_repo())
+
+
+def get_find_action() -> FindDetectedObjects:
+    return FindDetectedObjects(get_object_detector())
