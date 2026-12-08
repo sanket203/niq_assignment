@@ -229,6 +229,11 @@ The detection can also be run without the API:
 .venv/bin/python -m counter.entrypoints.main resources/images/cat.jpg 0.9
 ```
 
+It uses the same configuration as the API (`ENV`, `OBJECT_DETECTOR`, `COUNT_REPO`, ...) and applies the same
+checks: the threshold must be a number between 0 and 1 and the file must be a readable image. Invalid
+arguments exit with status 2 and a usage message, and invalid configuration with status 1. Run it with
+`--help` to see the arguments.
+
 ## Debug images
 
 While Python runs without the `-O` flag, every request writes two annotated images to `tmp/debug/`:

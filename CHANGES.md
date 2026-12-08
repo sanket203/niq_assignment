@@ -7,11 +7,59 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | *pending* |
+| 6 | [Validate command-line runner input](#6-validate-command-line-runner-input) | 4 (improvement) | *pending* |
+| 5 | [PostgreSQL adapter for `ObjectCountRepo`](#5-postgresql-adapter-for-objectcountrepo) | 2 | `0013eee` |
 | 4 | [`POST /predictions` endpoint and request validation](#4-post-predictions-endpoint-and-request-validation) | 1, and 4 (validation) | `c922b7b` |
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 6. Validate command-line runner input
+
+**Problem.** `counter/entrypoints/main.py` read `sys.argv` directly and checked nothing. Change 4
+validated input for the API only, so the two entrypoints disagreed. Found by running the CLI against
+TF Serving, MongoDB and PostgreSQL:
+
+| Input | Before | After (exit status) |
+|---|---|---|
+| No arguments | `IndexError` traceback | usage message (2) |
+| Threshold `abc` | `ValueError` traceback | `threshold must be a number, got 'abc'` (2) |
+| Threshold `5`, `-0.1`, `nan` | **no error, silently empty or wrong counts** | `threshold must be between 0 and 1, got '5'` (2) |
+| Missing file | `FileNotFoundError` traceback | `cannot read image 'nope.jpg': No such file or directory` (2) |
+| Non-image file | `PIL.UnidentifiedImageError` traceback | `'README.md': file is not a valid image` (2) |
+| `ENV=staging` | `ValueError` traceback | `configuration error: Unknown ENV 'staging'. ...` (1) |
+
+**Change.**
+- **New module `counter/entrypoints/validation.py`** with `parse_threshold` and `ensure_is_image`.
+  They raise `ValueError` with a message for the user; each entrypoint turns that into its own error.
+- **`webapp.py`** uses them and turns `ValueError` into `400`. Responses and messages are unchanged.
+- **`main.py`** uses `argparse` (arguments, `--help`, exit status 2 on bad input), reads the image
+  into memory and verifies it before calling the model, and reports configuration errors on stderr
+  with exit status 1. The logic is in `main(argv)`, so tests can call it directly.
+
+**Decisions.**
+- **One copy of the rules.** The threshold and image checks live in the entrypoints layer, not the
+  domain, because they are about parsing user input. Both entrypoints share them, so the API and the
+  CLI cannot drift apart again.
+- **Only configuration errors are caught.** Errors from the detector or repository (for example
+  TF Serving being down) still raise, so they are not hidden behind a generic message.
+- **Exit status 2 for bad arguments** follows the `argparse`/Unix convention; 1 is for everything else.
+
+**Verification.**
+- `tests/entrypoints/test_main.py`: 12 tests covering a valid image, the threshold bounds 0 and 1, each
+  invalid threshold, missing arguments, a missing file, a non-image file and an invalid `ENV`.
+- The existing API validation tests pass unchanged against the shared module.
+- Mutation check: disabling the range check in `parse_threshold` makes 3 CLI and 6 API tests fail.
+- `make test`: 52 passed. Every row of the table above was re-run by hand, and the CLI was run
+  against TF Serving with the in-memory, MongoDB and PostgreSQL repositories.
+
+**Not changed.** `current_objects` lists classes in detection order while the order of `total_objects`
+depends on the repository (PostgreSQL sorts by class, MongoDB does not). Cosmetic, left as is.
+
+**Files.** `counter/entrypoints/validation.py` (new), `counter/entrypoints/main.py`,
+`counter/entrypoints/webapp.py`, `tests/entrypoints/test_main.py` (new), `README.md`
 
 ---
 

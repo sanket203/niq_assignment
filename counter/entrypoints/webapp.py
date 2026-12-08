@@ -2,10 +2,10 @@ from io import BytesIO
 from typing import BinaryIO
 
 from flask import Flask, jsonify, request
-from PIL import Image
 from werkzeug.exceptions import BadRequest, HTTPException
 
 from counter import config
+from counter.entrypoints.validation import ensure_is_image, parse_threshold
 
 DEFAULT_THRESHOLD = 0.5
 
@@ -39,15 +39,10 @@ def _parse_detection_request() -> tuple[BinaryIO, float]:
 
 
 def _read_threshold() -> float:
-    raw_threshold = request.form.get('threshold', DEFAULT_THRESHOLD)
     try:
-        threshold = float(raw_threshold)
-    except ValueError:
-        raise BadRequest(f"threshold must be a number, got '{raw_threshold}'") from None
-    # Written as a range check so that NaN, which fails every comparison, is rejected too.
-    if not 0 <= threshold <= 1:
-        raise BadRequest(f"threshold must be between 0 and 1, got '{raw_threshold}'")
-    return threshold
+        return parse_threshold(request.form.get('threshold', DEFAULT_THRESHOLD))
+    except ValueError as error:
+        raise BadRequest(str(error)) from None
 
 
 def _read_image() -> BinaryIO:
@@ -56,16 +51,11 @@ def _read_image() -> BinaryIO:
         raise BadRequest("an image must be uploaded in the 'file' field")
     image = BytesIO()
     uploaded_file.save(image)
-    _ensure_is_image(image)
-    return image
-
-
-def _ensure_is_image(image: BytesIO) -> None:
     try:
-        Image.open(image).verify()
-    except (OSError, SyntaxError):
-        raise BadRequest("file is not a valid image") from None
-    image.seek(0)
+        ensure_is_image(image)
+    except ValueError as error:
+        raise BadRequest(str(error)) from None
+    return image
 
 
 if __name__ == '__main__':
