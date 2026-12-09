@@ -87,9 +87,10 @@ of `NAME=value` before a command.
 | `make services-down` | Stop the development services (keeps their stored totals) | `docker compose -f compose.dev.yaml down` |
 | `make services-reset` | Stop them and delete their stored totals | `docker compose -f compose.dev.yaml down -v` |
 | `make test-integration` | Start MongoDB and PostgreSQL, run the integration tests | `docker compose -f compose.dev.yaml up -d --wait mongo postgres` and `.venv/bin/pytest -m integration` |
+| `make coverage` | Start MongoDB and PostgreSQL, run the unit and integration tests with line coverage; HTML report in `htmlcov/` | `docker compose -f compose.dev.yaml up -d --wait mongo postgres`, `.venv/bin/coverage run -m pytest -m "not e2e"`, `.venv/bin/coverage report` and `.venv/bin/coverage html` |
 | `make test-e2e` | Start the whole stack, run the end-to-end tests through the API | `docker compose up -d --build --wait` and `.venv/bin/pytest -m e2e` |
 | `make call` | Send an image to a running API | `curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:5000/object-count` |
-| `make clean` | Remove caches and debug images | `rm -rf .pytest_cache tmp/debug` and the `__pycache__` folders |
+| `make clean` | Remove caches, debug images and coverage data | `rm -rf .pytest_cache tmp/debug .coverage htmlcov` and the `__pycache__` folders |
 
 Settings go after the target and reach both Docker Compose and the application, for example
 `make up COUNT_REPO=postgres`, `make services TFS_PORT=8502` or `make run-prod DEBUG=true`. `make call`
@@ -229,10 +230,23 @@ answers to invalid requests. Totals are kept between runs, so the tests check ho
 their values. To test another deployment, run `.venv/bin/pytest -m e2e` with `E2E_BASE_URL` set
 (default `http://localhost:8080`).
 
+### Test coverage
+
+```bash
+make coverage
+```
+
+This runs the unit and integration tests (steps 3 and 4) under coverage.py and reports which lines of
+`counter/` they never ran, then writes an HTML report to `htmlcov/index.html`. The settings are in
+`.coveragerc`. Two kinds of line are left out because they never run by design: the abstract methods
+of the ports (`raise NotImplementedError`) and the `if __name__ == '__main__':` guards. The
+end-to-end tests are not included, because they call the API inside Docker, where coverage cannot see
+it. At the time of writing every line is covered.
+
 ### Cleaning up
 
 ```bash
-make clean              # caches and debug images
+make clean              # caches, debug images and coverage data
 make services-reset     # development services and their totals
 docker compose down -v  # full stack, its totals and the downloaded model
 rm -rf .venv            # the virtualenv

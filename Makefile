@@ -25,7 +25,7 @@ THRESHOLD ?= 0.9
 
 .DEFAULT_GOAL := help
 .PHONY: help up down install test run services run-prod services-down services-reset test-e2e \
-    test-integration call clean
+    test-integration coverage call clean
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-17s %s\n", $$1, $$2}'
@@ -70,6 +70,12 @@ test-integration: install ## Start MongoDB and PostgreSQL, then run the integrat
 	$(DEV_COMPOSE) up -d --wait mongo postgres
 	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_PORT=$(MONGO_PORT) $(VENV_BIN)/pytest -m integration
 
+coverage: install ## Unit and integration tests with line coverage of counter/; HTML report in htmlcov/
+	$(DEV_COMPOSE) up -d --wait mongo postgres
+	POSTGRES_TEST_DSN=$(POSTGRES_DSN) MONGO_TEST_PORT=$(MONGO_PORT) $(VENV_BIN)/coverage run -m pytest -m "not e2e"
+	$(VENV_BIN)/coverage report
+	$(VENV_BIN)/coverage html
+
 test-e2e: install ## Start the whole stack, then send real images through the API (COUNT_REPO=mongo|postgres)
 	docker compose up -d --build --wait
 	E2E_BASE_URL=http://localhost:$${API_PORT:-8080} $(VENV_BIN)/pytest -m e2e
@@ -81,5 +87,5 @@ call: ## Send an image to a running API (URL, ENDPOINT=object-count|predictions,
 	@echo
 
 clean: ## Remove caches and debug images
-	rm -rf .pytest_cache tmp/debug
+	rm -rf .pytest_cache tmp/debug .coverage htmlcov
 	find counter tests -name __pycache__ -type d -prune -exec rm -rf {} +

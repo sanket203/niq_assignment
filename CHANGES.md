@@ -7,7 +7,8 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 19 | [Unreadable TF Serving detections give 502, not 500](#19-unreadable-tf-serving-detections-give-502-not-500) | 4 (bug fix) | — |
+| 20 | [Test coverage: `make coverage`, in-memory repository tests](#20-test-coverage-make-coverage-in-memory-repository-tests) | 4 (tests, setup) | — |
+| 19 | [Unreadable TF Serving detections give 502, not 500](#19-unreadable-tf-serving-detections-give-502-not-500) | 4 (bug fix) | `6fd8b08` |
 | 18 | [Logging instead of print](#18-logging-instead-of-print) | 4 (improvement) | `f04d142` |
 | 17 | [End-to-end tests through the API](#17-end-to-end-tests-through-the-api) | 6a | `b7dc060` |
 | 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
@@ -26,6 +27,53 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 20. Test coverage: `make coverage`, in-memory repository tests
+
+**Problem.** Test coverage could not be measured from a fresh setup. coverage.py was installed in one
+developer's virtualenv only, and nothing said how to run it. Measured by hand, the unit and integration
+tests covered 98% of `counter/`. Two of the 8 missing lines were real gaps, both in `CountInMemoryRepo`,
+the default repository in dev: reading only some classes, and adding to a class that already has a total.
+No test counted the same class twice in memory, because each web app test starts a fresh app. The
+other six never run by design: the abstract methods of the ports and the `python -m` guards.
+
+**Change.**
+- **`tests/adapters/test_count_in_memory_repo.py`** (new, 7 tests):
+  - it starts empty;
+  - new classes are stored, and counts are added to existing totals;
+  - an empty update changes nothing;
+  - reads can be limited to some classes;
+  - each repository has its own totals;
+  - an unknown class reads as `None`.
+- **`make coverage`** starts MongoDB and PostgreSQL, runs the unit and integration tests under
+  coverage.py, prints the lines never run and writes an HTML report to `htmlcov/`. `make clean`
+  removes the report.
+- **`.coveragerc`** (new): measures `counter/` and excludes the two kinds of line that never run by
+  design.
+- **`requirements.txt`** pins `coverage==7.18.0`. **`.gitignore`** ignores `.coverage` and `htmlcov/`.
+- **README**: a Make targets row and a "Test coverage" section.
+
+**Decisions.**
+- **The unknown-class test records current behaviour, not a fix.** The in-memory repository answers
+  `None` for an unknown class, while MongoDB and PostgreSQL leave it out. This test pins that
+  difference so a later fix that aligns the adapters has to change it deliberately.
+- **Unit and integration tests together.** The PostgreSQL adapter is only exercised against a real
+  server, so a unit-only figure (96%) would report it as untested. The end-to-end tests are left out:
+  they reach the code inside the api container, where coverage cannot measure it.
+- **Exclusions are by pattern, not `# pragma: no cover`,** so the source stays unchanged and the list
+  of what is excluded is in one file.
+- **No minimum enforced** (`fail_under`). The report is for reading; a threshold can be added once a
+  CI pipeline exists.
+
+**Verification.**
+- `make coverage`: 179 passed, 474 statements, **100%** covered.
+- **The new tests can fail:** making `update_values` overwrite the total instead of adding to it makes
+  `test_counts_are_added_to_existing_totals` fail.
+
+**Files.** `tests/adapters/test_count_in_memory_repo.py` (new), `.coveragerc` (new), `Makefile`,
+`requirements.txt`, `.gitignore`, `README.md`
 
 ---
 
