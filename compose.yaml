@@ -8,7 +8,7 @@
 #   API_PORT       host port for the API (default 8080; 5000 is often taken by AirPlay on macOS)
 #   COUNT_REPO     mongo (default) or postgres
 #   DEBUG          true to write debug images inside the api container (default false)
-#   MAX_UPLOAD_MB, TFS_TIMEOUT   as for the API outside Docker
+#   MAX_UPLOAD_MB, TFS_TIMEOUT, LOG_LEVEL   as for the API outside Docker
 #
 # Only the API is published, and only on 127.0.0.1. TF Serving, MongoDB and PostgreSQL are reachable
 # from the api container only, so they do not clash with services already running on this machine.
@@ -84,6 +84,7 @@ services:
       MONGO_HOST: mongo
       POSTGRES_DSN: postgresql://counter:${POSTGRES_PASSWORD:-counter}@postgres:5432/counter
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       tfserving:
         condition: service_healthy

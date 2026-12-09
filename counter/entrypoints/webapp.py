@@ -1,3 +1,4 @@
+import logging
 import os
 from io import BytesIO
 from typing import BinaryIO
@@ -8,22 +9,29 @@ from werkzeug.exceptions import BadRequest, HTTPException
 from counter import config
 from counter.domain.ports import ObjectDetectorError
 from counter.entrypoints.validation import ensure_is_image, parse_threshold
+from counter.logs import configure_logging
 
 DEFAULT_THRESHOLD = 0.5
 DEFAULT_MAX_UPLOAD_MB = 10
+
+logger = logging.getLogger("counter.entrypoints.webapp")  # not __name__: that is "__main__" under python -m
 
 
 def create_app() -> Flask:
     """Build the Flask app: wire the use cases from config, register the routes and error handler.
 
-    In: environment variables (via config, and MAX_UPLOAD_MB). Out: Flask app; ValueError if a setting is invalid.
+    In: environment variables (via config, MAX_UPLOAD_MB and LOG_LEVEL). Out: Flask app; ValueError if a
+    setting is invalid.
     """
+    configure_logging()  # first, so Flask and werkzeug log through the same handler
     app = Flask(__name__)
     # Larger requests are refused with 413 before the body is read.
     app.config['MAX_CONTENT_LENGTH'] = _max_upload_bytes()
 
     count_action = config.get_count_action()
     find_action = config.get_find_action()
+    logger.info("object counter ready: %s MAX_UPLOAD_MB=%s", config.describe(),
+                app.config['MAX_CONTENT_LENGTH'] / (1024 * 1024))
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
@@ -39,7 +47,7 @@ def create_app() -> Flask:
 
         In: ObjectDetectorError. Out: ({'error': message}, 502).
         """
-        app.logger.error("object detector failed: %s", error)
+        logger.error("object detector failed: %s", error)
         return jsonify(error="the object detector is unavailable, try again later"), 502
 
     @app.route('/object-count', methods=['POST'])

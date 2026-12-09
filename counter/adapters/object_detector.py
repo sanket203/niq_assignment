@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 from typing import List, BinaryIO
 
 import numpy as np
@@ -8,6 +10,8 @@ from PIL import Image
 from counter.adapters.images import to_rgb
 from counter.domain.models import Prediction, Box
 from counter.domain.ports import ObjectDetector, ObjectDetectorError
+
+logger = logging.getLogger(__name__)
 
 
 class FakeObjectDetector(ObjectDetector):
@@ -54,7 +58,8 @@ class TFSObjectDetector(ObjectDetector):
         """
         np_image = self.__to_np_array(image)
         predict_request = '{"instances" : %s}' % np.expand_dims(np_image, 0).tolist()
-        print(f"Sending request to TFS...{self.url}")
+        logger.debug("sending a %dx%d image to TF Serving at %s", np_image.shape[1], np_image.shape[0], self.url)
+        started = time.monotonic()
         try:
             response = requests.post(self.url, data=predict_request, timeout=self.timeout_seconds)
             response.raise_for_status()
@@ -69,7 +74,10 @@ class TFSObjectDetector(ObjectDetector):
             raise ObjectDetectorError(f"cannot reach TF Serving at {self.url}: {error}") from error
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise ObjectDetectorError(f"TF Serving sent a reply without predictions: {error!r}") from error
-        return self.__raw_predictions_to_domain(predictions)
+        domain_predictions = self.__raw_predictions_to_domain(predictions)
+        logger.debug("TF Serving answered in %.0f ms with %d detections",
+                     (time.monotonic() - started) * 1000, len(domain_predictions))
+        return domain_predictions
 
     @staticmethod
     def __build_classes_dict():
@@ -98,7 +106,6 @@ class TFSObjectDetector(ObjectDetector):
 
         In: dict of detection arrays for one image. Out: list of Prediction.
         """
-        print("Parsing raw predictions...")
         num_detections = int(raw_predictions.get('num_detections'))
         predictions = []
         for i in range(0, num_detections):
@@ -108,5 +115,4 @@ class TFSObjectDetector(ObjectDetector):
             detection_class = raw_predictions['detection_classes'][i]
             class_name = self.classes_dict[detection_class]
             predictions.append(Prediction(class_name=class_name, score=detection_score, box=box))
-        print(predictions)
         return predictions

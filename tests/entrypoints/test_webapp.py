@@ -154,6 +154,29 @@ def test_detector_failure_returns_502_without_internal_details(client, monkeypat
     assert response.get_json() == {'error': 'the object detector is unavailable, try again later'}
 
 
+def test_detector_failure_details_go_to_the_log(client, monkeypatch, caplog):
+    def failing_predict(self, image):
+        raise ObjectDetectorError("cannot reach TF Serving at http://10.0.0.7:8501")
+    monkeypatch.setattr(FakeObjectDetector, 'predict', failing_predict)
+
+    post(make_client(monkeypatch), '/predictions', threshold='0.5', file=image_file())
+
+    assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.levelname == 'ERROR'] == [
+        ('counter.entrypoints.webapp', 'ERROR', 'object detector failed: cannot reach TF Serving at http://10.0.0.7:8501')]
+
+
+def test_startup_logs_the_chosen_adapters(monkeypatch, caplog):
+    caplog.set_level('INFO', logger='counter.entrypoints.webapp')
+    monkeypatch.setenv('ENV', 'dev')
+    monkeypatch.setenv('DEBUG', 'false')
+    monkeypatch.delenv('OBJECT_DETECTOR', raising=False)
+    monkeypatch.delenv('COUNT_REPO', raising=False)
+
+    create_app()
+
+    assert 'object counter ready: OBJECT_DETECTOR=fake COUNT_REPO=memory DEBUG=false MAX_UPLOAD_MB=10.0' in caplog.messages
+
+
 @pytest.fixture
 def flask_run(monkeypatch):
     """Capture the arguments of Flask.run instead of starting a server."""

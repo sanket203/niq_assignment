@@ -168,3 +168,20 @@ def test_invalid_tfs_timeout_is_rejected(monkeypatch, value):
 
     with pytest.raises(ValueError, match="TFS_TIMEOUT must be a positive number"):
         config.get_object_detector()
+
+
+def test_describe_names_the_chosen_adapters(monkeypatch):
+    monkeypatch.setenv("ENV", "prod")
+    monkeypatch.setenv("COUNT_REPO", "Postgres")
+
+    assert config.describe() == "OBJECT_DETECTOR=tfs COUNT_REPO=postgres DEBUG=false"
+
+
+def test_describe_never_includes_the_dsn(monkeypatch):
+    monkeypatch.setenv("COUNT_REPO", "postgres")
+    monkeypatch.setenv("POSTGRES_DSN", "postgresql://counter:s3cret@db.internal:5432/counter")
+
+    description = config.describe()
+
+    assert "s3cret" not in description
+    assert "db.internal" not in description

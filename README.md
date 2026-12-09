@@ -120,7 +120,7 @@ make up API_PORT=9000         # publish the API on another port (default: 8080)
 make up DEBUG=true            # write debug images inside the api container
 ```
 
-`MAX_UPLOAD_MB` and `TFS_TIMEOUT` are passed through as well. Stored totals survive `make down`;
+`MAX_UPLOAD_MB`, `TFS_TIMEOUT` and `LOG_LEVEL` are passed through as well. Stored totals survive `make down`;
 `docker compose down -v` deletes them and the downloaded model.
 
 The `tensorflow/serving` image is published for amd64 (Intel) only. On Apple Silicon, Docker runs it
@@ -244,6 +244,7 @@ The application itself reads these environment variables (see `counter/config.py
 | `POSTGRES_DSN` | None. Required when `COUNT_REPO=postgres`, e.g. `postgresql://user:password@host:5432/counter` |
 | `API_HOST` / `API_PORT` | `127.0.0.1` / `5000`: the API is reachable only from this machine. Set `API_HOST=0.0.0.0` to expose it, e.g. inside a container. |
 | `MAX_UPLOAD_MB` | `10`: larger requests get `413` |
+| `LOG_LEVEL` | `INFO` (`DEBUG`, `INFO`, `WARNING` or `ERROR`). Logs go to stderr as `time LEVEL logger: message`; at start-up the API logs the adapters it chose (never hosts, DSNs or passwords). `DEBUG` adds a line per TF Serving call (URL, latency, detection count) and per threshold filter. |
 | `FLASK_DEBUG` | Off. `1` turns on Flask's interactive debugger. Never on a server others can reach: it lets them run code on it. |
 
 The application has no built-in database password. Outside the local Docker setup, pass

@@ -7,6 +7,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
+| 18 | [Logging instead of print](#18-logging-instead-of-print) | 4 (improvement) | *pending* |
 | 17 | [End-to-end tests through the API](#17-end-to-end-tests-through-the-api) | 6a | `b7dc060` |
 | 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
 | 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | `23dd548` |
@@ -24,6 +25,71 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 18. Logging instead of print
+
+**Problem.** The code reported what it did with `print`. `TFSObjectDetector` printed the TF Serving
+URL and then the whole list of predictions on every request, to stdout, with no level, time or
+source, and no way to turn it down. The CLI printed its errors with `print(..., file=sys.stderr)`.
+The web app logged detector failures through `app.logger`, which wrote in Flask's own format.
+Nothing logged which adapters the API had chosen at start-up.
+
+**Change.**
+- **`counter/logs.py`** (new): `configure_logging()` sends every record to stderr as
+  `time LEVEL logger: message`, at the level in **`LOG_LEVEL`** (`DEBUG`, `INFO`, `WARNING`, `ERROR`;
+  default `INFO`). Calling it twice adds no second handler. An unknown level is a configuration error,
+  like an unknown `ENV`.
+- Every module logs through `logging.getLogger(<module>)`:
+  - `TFSObjectDetector`: at `DEBUG`, the image size and URL before the call, then the latency and the
+    detection count. The three `print`s are gone.
+  - `FindDetectedObjects`: at `DEBUG`, how many predictions passed the threshold.
+  - `PillowDebugImageWriter`: at `DEBUG`, each debug image saved.
+  - Web app: `create_app()` sets up logging first, so Flask's and werkzeug's request lines use the same
+    format. It logs one `INFO` line naming the chosen adapters (from the new `config.describe()`) and
+    logs detector failures at `ERROR` through its own logger.
+  - CLI: errors are logged at `ERROR`. The count result is the program's output, so it still goes to
+    stdout, through `sys.stdout.write`.
+- **`compose.yaml`** passes `LOG_LEVEL` to the api container. The README documents it.
+
+**Decisions.**
+- **No `print` anywhere in `counter/`.** `tests/test_logs.py` parses every module and fails on any
+  `print(` call, so new ones cannot come back unnoticed.
+- **Per-request detail stays at `DEBUG`.** At the default `INFO` a request adds nothing beyond the
+  access log; gunicorn already writes one line per request.
+- **No image data or credentials in logs.** The detector logs the image size, never its pixels, and no
+  longer dumps the predictions. `config.describe()` gives only adapter names, never hosts, DSNs or
+  passwords. A test covers it with a DSN that contains a password.
+- **The handler looks up `sys.stderr` when it writes,** not when it is created. Redirections and
+  pytest's capture still see the output.
+- **Logger names are fixed in the entrypoints.** Under `python -m` the module name is `__main__`, so
+  the CLI and the web app name their loggers `counter.entrypoints.main` and `counter.entrypoints.webapp`.
+- **An invalid `LOG_LEVEL` still gets reported.** The handler is installed before the level is
+  checked.
+- **Not done: gunicorn's own lines** (worker start and stop, the access log) keep gunicorn's format.
+  Giving them the same format needs a `--logconfig` file; not worth it for this service.
+
+**Verification.**
+- `pytest`: 157 passed. There are 15 new or updated tests: `tests/test_logs.py` (8), `config.describe()`
+  (2), webapp start-up line and detector-failure log (2), TF Serving debug lines (1), and CLI invalid
+  `LOG_LEVEL` and `DEBUG` output (2). The CLI error tests now expect `ERROR counter.entrypoints.main: ...`
+  and no traceback.
+- **The guard can fail:** a module containing `print("leak")` made it fail with
+  `{'counter/_leak.py': [1]}`. The previous `object_detector.py` and `main.py` contain 6 `print` calls.
+- **By hand:**
+  - The CLI prints only the result on stdout. `LOG_LEVEL=debug` adds the threshold line on stderr.
+    `ENV=staging` and `LOG_LEVEL=loud` each give one `ERROR` line and exit status 1.
+  - Under the Flask dev server, the start-up line and werkzeug's request lines come out in one format.
+  - Under gunicorn with TF Serving unreachable: the client gets the generic `502`, and the log has one
+    `ERROR` line with the connection details.
+
+**Files.** `counter/logs.py` (new), `counter/adapters/object_detector.py`,
+`counter/adapters/debug_image_writer.py`, `counter/domain/actions.py`, `counter/config.py`,
+`counter/entrypoints/webapp.py`, `counter/entrypoints/main.py`, `compose.yaml`, `README.md`,
+`tests/conftest.py` (new), `tests/test_logs.py` (new), `tests/test_config.py`,
+`tests/entrypoints/test_main.py`, `tests/entrypoints/test_webapp.py`,
+`tests/adapters/test_tfs_object_detector.py`
 
 ---
 

@@ -98,10 +98,11 @@ DEBUG_MODES: dict[str, Callable[[], Optional[DebugImageWriter]]] = {
     **dict.fromkeys(["false", "0", "off", "no"], lambda: None),
 }
 
-def _choose(setting: str, options: dict[str, T]) -> T:
-    """Return the option named by the `setting` env var, falling back to the ENV default.
 
-    In: env var name, dict of named options. Out: the chosen option; ValueError if unknown.
+def _choice(setting: str, options: dict[str, T]) -> str:
+    """Return the name of the option chosen by the `setting` env var, falling back to the ENV default.
+
+    In: env var name, dict of named options. Out: the option's name; ValueError if unknown.
     """
     env = os.environ.get("ENV", "dev").lower()
     if env not in ENV_DEFAULTS:
@@ -110,7 +111,24 @@ def _choose(setting: str, options: dict[str, T]) -> T:
     choice = os.environ.get(setting, ENV_DEFAULTS[env][setting]).lower()
     if choice not in options:
         raise ValueError(f"Unknown {setting} '{choice}'. Expected one of: {', '.join(options)}")
-    return options[choice]
+    return choice
+
+
+def _choose(setting: str, options: dict[str, T]) -> T:
+    """Return the option chosen by the `setting` env var, falling back to the ENV default.
+
+    In: env var name, dict of named options. Out: the chosen option; ValueError if unknown.
+    """
+    return options[_choice(setting, options)]
+
+
+def describe() -> str:
+    """Name the chosen adapters, for the start-up log. Holds no hosts, DSNs or credentials.
+
+    In: environment variables. Out: e.g. 'OBJECT_DETECTOR=tfs COUNT_REPO=postgres DEBUG=false'.
+    """
+    settings = {"OBJECT_DETECTOR": OBJECT_DETECTORS, "COUNT_REPO": COUNT_REPOS, "DEBUG": DEBUG_MODES}
+    return " ".join(f"{setting}={_choice(setting, options)}" for setting, options in settings.items())
 
 
 def get_object_detector() -> ObjectDetector:

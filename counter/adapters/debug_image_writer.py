@@ -1,3 +1,4 @@
+import logging
 from typing import BinaryIO, List
 
 from PIL import Image
@@ -6,6 +7,8 @@ from counter.adapters.images import to_rgb
 from counter.debug import draw
 from counter.domain.models import Prediction
 from counter.domain.ports import DebugImageWriter
+
+logger = logging.getLogger(__name__)
 
 
 class PillowDebugImageWriter(DebugImageWriter):
@@ -23,3 +26,4 @@ class PillowDebugImageWriter(DebugImageWriter):
         image.seek(0)
         draw(predictions, to_rgb(Image.open(image)), name)  # RGB: JPEG cannot store transparency
         image.seek(0)
+        logger.debug("saved debug image tmp/debug/%s with %d predictions", name, len(predictions))

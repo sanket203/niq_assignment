@@ -1,8 +1,11 @@
+import logging
 from typing import BinaryIO, List, Optional
 
 from counter.domain.models import CountResponse, Prediction
 from counter.domain.ports import DebugImageWriter, ObjectDetector, ObjectCountRepo
 from counter.domain.predictions import over_threshold, count
+
+logger = logging.getLogger(__name__)
 
 
 class FindDetectedObjects:
@@ -30,6 +33,8 @@ class FindDetectedObjects:
         predictions = self.__object_detector.predict(image)
         self.__debug_image(image, predictions, "all_predictions.jpg")
         valid_predictions = list(over_threshold(predictions, threshold=threshold))
+        logger.debug("%d of %d predictions scored at or above %s",
+                     len(valid_predictions), len(predictions), threshold)
         self.__debug_image(image, valid_predictions, f"valid_predictions_with_threshold_{threshold}.jpg")
         return valid_predictions
 

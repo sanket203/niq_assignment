@@ -88,8 +88,30 @@ def test_reports_configuration_error_without_traceback(capsys, monkeypatch):
     code, out, err = run(capsys, CAT_IMAGE, '0.5')
 
     assert code == 1
-    assert err.strip() == "configuration error: Unknown ENV 'staging'. Expected one of: dev, prod"
+    assert err.strip().endswith(
+        "ERROR counter.entrypoints.main: configuration error: Unknown ENV 'staging'. Expected one of: dev, prod")
+    assert 'Traceback' not in err
     assert out == ''
+
+
+def test_reports_invalid_log_level_as_configuration_error(capsys, monkeypatch):
+    monkeypatch.setenv('LOG_LEVEL', 'loud')
+
+    code, out, err = run(capsys, CAT_IMAGE, '0.5')
+
+    assert code == 1
+    assert "configuration error: Unknown LOG_LEVEL 'LOUD'" in err
+    assert out == ''
+
+
+def test_debug_log_level_logs_the_steps_to_stderr_only(capsys, monkeypatch):
+    monkeypatch.setenv('LOG_LEVEL', 'debug')
+
+    code, out, err = run(capsys, CAT_IMAGE, '0.9')
+
+    assert code == 0
+    assert "DEBUG counter.domain.actions: 1 of 1 predictions scored at or above 0.9" in err
+    assert out.startswith('CountResponse(')
 
 
 def test_reports_detector_failure_without_traceback(capsys, monkeypatch):
@@ -103,5 +125,7 @@ def test_reports_detector_failure_without_traceback(capsys, monkeypatch):
     code, out, err = run(capsys, CAT_IMAGE, '0.5')
 
     assert code == 1
-    assert err.strip() == "object detector error: TF Serving did not answer within 10.0 s"
+    assert err.strip().endswith(
+        "ERROR counter.entrypoints.main: object detector error: TF Serving did not answer within 10.0 s")
+    assert 'Traceback' not in err
     assert out == ''

@@ -2,10 +2,12 @@
 
     python -m counter.entrypoints.main IMAGE THRESHOLD
 
+The result goes to stdout; log records, including errors, go to stderr (see counter/logs.py).
 Invalid input exits with status 2 and a usage message (argparse convention);
 invalid configuration or a failing object detector exits with status 1.
 """
 import argparse
+import logging
 import sys
 from io import BytesIO
 from typing import Optional, Sequence
@@ -13,6 +15,9 @@ from typing import Optional, Sequence
 from counter import config
 from counter.domain.ports import ObjectDetectorError
 from counter.entrypoints.validation import ensure_is_image, parse_threshold
+from counter.logs import configure_logging
+
+logger = logging.getLogger("counter.entrypoints.main")  # not __name__: that is "__main__" under python -m
 
 
 def _threshold(raw_threshold: str) -> float:
@@ -67,16 +72,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     image = _read_image(parser, args.image)
 
     try:
+        configure_logging()
         count_action = config.get_count_action()
     except ValueError as error:
-        print(f"configuration error: {error}", file=sys.stderr)
+        logger.error("configuration error: %s", error)
         return 1
 
     try:
-        print(count_action.execute(image, args.threshold))
+        result = count_action.execute(image, args.threshold)
     except ObjectDetectorError as error:
-        print(f"object detector error: {error}", file=sys.stderr)
+        logger.error("object detector error: %s", error)
         return 1
+    sys.stdout.write(f"{result}\n")  # the program's output, not a log record
     return 0
 
 

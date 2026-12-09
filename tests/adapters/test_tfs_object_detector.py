@@ -65,6 +65,18 @@ def test_successful_reply_is_parsed(post):
     assert [(p.class_name, p.score) for p in predictions] == [('cat', 0.98)]
 
 
+def test_debug_log_names_the_url_and_detections_but_not_the_pixels(post, caplog):
+    caplog.set_level('DEBUG', logger='counter.adapters.object_detector')
+
+    detect()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0].startswith('sending a ') and messages[0].endswith(
+        'image to TF Serving at http://tfs.example:8501/v1/models/model:predict')
+    assert messages[1].startswith('TF Serving answered in ') and messages[1].endswith(' ms with 1 detections')
+    assert all(len(message) < 200 for message in messages)
+
+
 def test_request_has_a_timeout(post):
     detect(timeout_seconds=2.5)
 
