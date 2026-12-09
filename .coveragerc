@@ -1,0 +1,14 @@
+# Settings for `make coverage` (coverage.py).
+[run]
+source = counter
+
+[report]
+show_missing = true
+skip_empty = true
+# Lines that never run by design: abstract methods of the ports and the `python -m` guards.
+exclude_also =
+    raise NotImplementedError
+    if __name__ == .__main__.:
+
+[html]
+directory = htmlcov

@@ -1,0 +1,106 @@
+# The whole stack in Docker: the API with the real model, MongoDB and PostgreSQL.
+#
+#   docker compose up -d --build --wait
+#   curl -F "threshold=0.9" -F "file=@resources/images/cat.jpg" http://localhost:8080/object-count
+#   docker compose down                        # add -v to also delete the model and the stored totals
+#
+# Settings, read from the shell or a .env file next to this file:
+#   API_PORT       host port for the API (default 8080; 5000 is often taken by AirPlay on macOS)
+#   COUNT_REPO     mongo (default) or postgres
+#   DEBUG          true to write debug images inside the api container (default false)
+#   MAX_UPLOAD_MB, TFS_TIMEOUT, LOG_LEVEL   as for the API outside Docker
+#
+# Only the API is published, and only on 127.0.0.1. TF Serving, MongoDB and PostgreSQL are reachable
+# from the api container only, so they do not clash with services already running on this machine.
+name: object-counter
+
+services:
+  model:
+    # Downloads the model into the `model` volume on first start, then exits.
+    image: curlimages/curl:8.23.0
+    user: "0:0"  # the new volume is owned by root
+    entrypoint: ["sh", "/scripts/download-model.sh", "/models", "ssd_mobilenet_v2"]
+    volumes:
+      - model:/models
+      - ./scripts/download-model.sh:/scripts/download-model.sh:ro
+
+  tfserving:
+    image: tensorflow/serving:2.21.0
+    environment:
+      MODEL_NAME: ssd_mobilenet_v2
+    volumes:
+      - model:/models:ro
+      - ./scripts/tfserving-healthcheck.sh:/scripts/tfserving-healthcheck.sh:ro
+    depends_on:
+      model:
+        condition: service_completed_successfully
+    healthcheck:
+      # Healthy once a 1x1 prediction succeeds; that first prediction also warms the model up.
+      test: ["CMD", "bash", "/scripts/tfserving-healthcheck.sh"]
+      start_period: 3m
+      start_interval: 2s
+      interval: 30s
+      timeout: 60s
+      retries: 3
+
+  mongo:
+    image: mongo:9.0
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping: 1})"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:17
+    environment:
+      # Local, throwaway credentials; the database is not published to the host.
+      POSTGRES_USER: counter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-counter}
+      POSTGRES_DB: counter
+    volumes:
+      - ./db/postgres:/docker-entrypoint-initdb.d:ro  # creates the table on first start
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during initialisation PostgreSQL listens only on its local socket.
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "counter", "-d", "counter"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build: .
+    image: object-counter-api
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:5000"
+    environment:
+      ENV: prod
+      COUNT_REPO: ${COUNT_REPO:-mongo}
+      DEBUG: ${DEBUG:-false}
+      TFS_HOST: tfserving
+      TFS_TIMEOUT: ${TFS_TIMEOUT:-10}
+      MONGO_HOST: mongo
+      POSTGRES_DSN: postgresql://counter:${POSTGRES_PASSWORD:-counter}@postgres:5432/counter
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      tfserving:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Any HTTP answer means gunicorn is serving (GET / is a JSON 404).
+      test: ["CMD", "python", "-c", "import urllib.request as u, urllib.error as e\ntry: u.urlopen('http://127.0.0.1:5000/', timeout=2)\nexcept e.HTTPError: pass"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  model:
+    name: object-counter-model  # fixed name: shared with compose.dev.yaml, so the model is downloaded once
+  mongo-data:
+  postgres-data:

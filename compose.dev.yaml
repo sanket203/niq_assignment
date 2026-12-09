@@ -1,0 +1,33 @@
+# Development services: TF Serving, MongoDB and PostgreSQL from compose.yaml, published on 127.0.0.1
+# so the API can run from your checkout and the integration tests can reach the databases.
+#
+#   docker compose -f compose.dev.yaml up -d --wait     # start (first run downloads the model)
+#   docker compose -f compose.dev.yaml down             # stop, keeping the stored totals
+#   docker compose -f compose.dev.yaml down -v          # stop and delete the stored totals
+#
+# Host ports: TFS_PORT (8501), MONGO_PORT (27017), POSTGRES_PORT (5433, so it does not clash with a
+# locally installed PostgreSQL). The services are defined once, in compose.yaml; this file only adds
+# the ports. Its own project name keeps the containers and data apart from the full stack.
+name: object-counter-dev
+
+services:
+  model:
+    extends: {file: compose.yaml, service: model}
+  tfserving:
+    extends: {file: compose.yaml, service: tfserving}
+    ports:
+      - "127.0.0.1:${TFS_PORT:-8501}:8501"
+  mongo:
+    extends: {file: compose.yaml, service: mongo}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+  postgres:
+    extends: {file: compose.yaml, service: postgres}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+
+volumes:
+  model:
+    name: object-counter-model  # shared with compose.yaml, so the model is downloaded once
+  mongo-data:
+  postgres-data:
