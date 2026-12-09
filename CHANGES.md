@@ -7,7 +7,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
-| 18 | [Logging instead of print](#18-logging-instead-of-print) | 4 (improvement) | *pending* |
+| 18 | [Logging instead of print](#18-logging-instead-of-print) | 4 (improvement) | `f04d142` |
 | 17 | [End-to-end tests through the API](#17-end-to-end-tests-through-the-api) | 6a | `b7dc060` |
 | 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
 | 15 | [Standalone `compose.dev.yaml`; `pytest` runs the unit tests by default](#15-standalone-composedevyaml-pytest-runs-the-unit-tests-by-default) | 4 (setup, tests, documentation) | `23dd548` |
