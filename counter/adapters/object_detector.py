@@ -54,7 +54,8 @@ class TFSObjectDetector(ObjectDetector):
 
         In: image file object. Out: list of Prediction (class, score, box), unfiltered.
         Raises ObjectDetectorError if TF Serving is unreachable, too slow, answers with an error
-        status, or sends a reply without predictions.
+        status, sends a reply without predictions, or sends detections that cannot be read (missing
+        fields, or a class id the label map does not know).
         """
         np_image = self.__to_np_array(image)
         predict_request = '{"instances" : %s}' % np.expand_dims(np_image, 0).tolist()
@@ -74,7 +75,11 @@ class TFSObjectDetector(ObjectDetector):
             raise ObjectDetectorError(f"cannot reach TF Serving at {self.url}: {error}") from error
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise ObjectDetectorError(f"TF Serving sent a reply without predictions: {error!r}") from error
-        domain_predictions = self.__raw_predictions_to_domain(predictions)
+        try:
+            domain_predictions = self.__raw_predictions_to_domain(predictions)
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise ObjectDetectorError(
+                f"TF Serving sent detections that cannot be read: {error!r}") from error
         logger.debug("TF Serving answered in %.0f ms with %d detections",
                      (time.monotonic() - started) * 1000, len(domain_predictions))
         return domain_predictions

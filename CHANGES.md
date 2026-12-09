@@ -7,6 +7,7 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 
 | # | Change | Assignment task | Commit |
 |---|---|---|---|
+| 19 | [Unreadable TF Serving detections give 502, not 500](#19-unreadable-tf-serving-detections-give-502-not-500) | 4 (bug fix) | — |
 | 18 | [Logging instead of print](#18-logging-instead-of-print) | 4 (improvement) | `f04d142` |
 | 17 | [End-to-end tests through the API](#17-end-to-end-tests-through-the-api) | 6a | `b7dc060` |
 | 16 | [Thin Makefile over Compose](#16-thin-makefile-over-compose) | 4 (setup) | `23dd548` |
@@ -25,6 +26,33 @@ Newest entries first. The baseline is the original `object-counter-main.zip`.
 | 3 | [Choose the object detector and the count repository independently](#3-choose-the-object-detector-and-the-count-repository-independently) | 4 (improvement) | `ccb1038` |
 | 2 | [Fix crash when a port is set through the environment](#2-fix-crash-when-a-port-is-set-through-the-environment) | 4 (improvement) | `fda66b2` |
 | 1 | [Automated setup: Makefile and README](#1-automated-setup-makefile-and-readme) | 4 (improvement) | `b71e018` |
+
+---
+
+## 19. Unreadable TF Serving detections give 502, not 500
+
+**Problem.** Change 11 made `TFSObjectDetector` raise `ObjectDetectorError` for a timeout, an
+unreachable server, an error status or a reply without `predictions`, so the API answers `502`. But the
+detections inside the reply were parsed after that error handling. A reply whose detections could not
+be read (a missing `num_detections` or `detection_scores`, a class id the COCO label map does not know,
+fewer detections than announced, a box with too few coordinates) raised a bare `TypeError`, `KeyError`
+or `IndexError`, and the API answered a generic `500`. Found during the review: with class id 999 in
+the reply, `POST /predictions` returned `500`.
+
+**Change.** `predict()` parses the detections inside its own error handling. Any of those errors now
+raises `ObjectDetectorError("TF Serving sent detections that cannot be read: ...")`: the API answers
+`502` with its generic message and logs the reason, and the CLI exits with status 1, as for every other
+model failure. The docstring lists the new case.
+
+**Verification.**
+- `tests/adapters/test_tfs_object_detector.py`: 5 new cases (no `num_detections`, no
+  `detection_scores`, unknown class id, fewer detections than announced, short box) each raise
+  `ObjectDetectorError`. All 5 fail against the previous code.
+- Through the Flask test client with the reply replaced: class id 999 gives `502` and one `ERROR` log
+  line naming `KeyError(999.0)`.
+- `pytest`: 162 passed.
+
+**Files.** `counter/adapters/object_detector.py`, `tests/adapters/test_tfs_object_detector.py`
 
 ---
 
@@ -282,7 +310,7 @@ be reached, which looks like a pass.
 **Migration.** The containers started by the previous Makefile (`tfserving`, `test-mongo`,
 `counter-postgres`) hold ports 8501, 27017 and 5433, so `make services` on the default ports fails
 until they are stopped: `docker stop tfserving test-mongo counter-postgres` (they were started with
-`--rm`, so their stored totals are deleted). `tmp/model` is no longer used; `make clean-all` removes it.
+`--rm`, so their stored totals are deleted). `tmp/model` is no longer used and can be deleted.
 
 **Files.** `compose.dev.yaml` (new), `scripts/tfserving-healthcheck.sh` (new), `compose.yaml`,
 `Makefile`, `README.md`

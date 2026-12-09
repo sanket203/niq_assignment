@@ -44,7 +44,7 @@ Most of these are fixed. The open findings are listed at the end, with a propose
 |---|---|---|
 | Flask development server on `0.0.0.0` with `debug=True` | Anyone who could reach the port and get past the debugger PIN could run code on the server | 11 |
 | No upload size limit | Any request size read into memory, then expanded about 35× into JSON for TF Serving | 11 |
-| No timeout or status check on the TF Serving call | A hung TF Serving held a request indefinitely; error replies surfaced as `KeyError` and `500` | 11 |
+| No timeout or status check on the TF Serving call, and no check of the detections in its reply | A hung TF Serving held a request indefinitely; error replies and unreadable detections surfaced as `KeyError` and `500` | 11, 19 |
 | Debug images of every upload written to `tmp/debug/` in every environment | Users' images stored on disk in production | 10 |
 | Model downloaded over plain HTTP with no checksum | The model could be altered in transit without detection | 13 |
 
@@ -80,7 +80,7 @@ Most of these are fixed. The open findings are listed at the end, with a propose
 | No tests for the real adapters | Database behaviour (upserts, concurrency) was untested | 5, 8 |
 | No tests for the command-line runner or the error paths | Bad input was never exercised | 4, 6, 11 |
 | `Mock()` without a spec in the use-case tests | A test could call a method the port does not define and still pass | 4 |
-| No end-to-end test through API, TF Serving and database | The full path was checked only by hand | 18 |
+| No end-to-end test through API, TF Serving and database | The full path was checked only by hand | 17 |
 
 ## Open findings and proposals
 
@@ -92,7 +92,7 @@ Ordered by priority. Effort: **S** is under half a day, **M** is one to two days
 | 2 | The three repositories disagree on edge cases: for an unknown class `CountInMemoryRepo` returns `None` while the others leave it out; for `read_values([])` MongoDB returns every class while the others return none | Behaviour changes with the storage chosen | Define the semantics in the `ObjectCountRepo` port and run one contract test suite against all three adapters | S |
 | 3 | `/object-count` reads every stored total on every request | Fine for 80 COCO classes, but the response and the query grow with the number of classes; a retail catalogue has thousands of products | Return totals only for the classes in this image (`read_values(classes)` already supports it) and add `GET /object-counts` with paging. This changes the API, so agree it with the consumers first | M |
 | 4 | The image is sent to TF Serving as a JSON list of pixel values | About 35× the image size (94 KB JPEG → 3.2 MB of JSON), parsed on both sides | Use gRPC with a tensor, or export the model with an encoded-image input and send the JPEG bytes as base64 (`{"b64": ...}`). The current export takes raw pixels only, so the second option needs a re-export | M |
-| 5 | `print()` instead of logging; the whole prediction list is printed on every request; no metrics; health checks rely on `GET /` answering 404 | Hard to operate and to debug in production | `logging` with structured output and a request id; latency and error metrics per model; `/health` and `/ready` endpoints | M |
+| 5 | No request id in the logs, no metrics, and health checks rely on `GET /` answering 404 (`print()` was replaced by logging in change 18) | Hard to operate and to debug in production | A request id in every log line; latency and error metrics per model; `/health` and `/ready` endpoints | M |
 | 6 | The COCO label map is opened with a path relative to the working directory | `ENV=prod` works only when started from the repository root | Resolve it from the module's location, as `debug.py` now does for its font | S |
 | 7 | EXIF orientation is ignored | Phone photos stored sideways are sent to the model sideways, which lowers accuracy | Apply `ImageOps.exif_transpose` when decoding | S |
 | 8 | `debug.py` places the label using the text width as its height, and uses fixed file names | Labels are misplaced; concurrent requests overwrite each other's debug images | Use `textbbox` for the height; add a request id to the file names | S |

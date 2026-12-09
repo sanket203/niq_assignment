@@ -9,6 +9,17 @@ objects in the image, counts the ones scoring at or above the threshold, grouped
 Changes made to the supplied code, with the reasoning and verification for each, are listed in
 [CHANGES.md](CHANGES.md).
 
+## Assignment tasks
+
+| # | Task | Where to find it |
+|---|---|---|
+| 1 | Endpoint returning the predictions over the threshold | `POST /predictions` ([API](#post-predictions)); [CHANGES.md #4](CHANGES.md#4-post-predictions-endpoint-and-request-validation) |
+| 2 | `ObjectCountRepo` adapter for a relational database | `CountPostgresRepo` (PostgreSQL); [CHANGES.md #5](CHANGES.md#5-postgresql-adapter-for-objectcountrepo) |
+| 3 | Code review and proposed improvements | [docs/REVIEW.md](docs/REVIEW.md) |
+| 4 | Improvements implemented | [CHANGES.md](CHANGES.md): every entry marked task 4 (setup, security, bug fixes, performance, logging) |
+| 5 | Project setup for several internally trained, non-public models | [docs/TASK5_PROPOSAL.md](docs/TASK5_PROPOSAL.md) (changes to this repository) and [docs/Model Platform HLD.pdf](docs/Model%20Platform%20HLD.pdf) (high-level design of the platform around it) |
+| 6a | Integration and end-to-end tests | `make test-integration` and `make test-e2e` ([steps 4 and 5](#4-run-the-integration-tests)); [CHANGES.md #15 and #17](CHANGES.md#17-end-to-end-tests-through-the-api) |
+
 ## Architecture
 
 The code is split into three layers:

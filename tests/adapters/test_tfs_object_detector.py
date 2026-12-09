@@ -116,6 +116,26 @@ def test_reply_without_predictions_raises_detector_error(post, response):
         detect()
 
 
+def one_detection(**overrides):
+    """A reply with one detection, with some of its fields replaced or removed (value None)."""
+    detection = dict(ONE_CAT['predictions'][0], **overrides)
+    return {'predictions': [{key: value for key, value in detection.items() if value is not None}]}
+
+
+@pytest.mark.parametrize('reply', [
+    one_detection(num_detections=None),          # field missing
+    one_detection(detection_scores=None),        # field missing
+    one_detection(detection_classes=[999]),      # class id not in the COCO label map
+    one_detection(num_detections=2),             # more detections announced than sent
+    one_detection(detection_boxes=[[0.2, 0.1]]), # box with too few coordinates
+], ids=['no-num_detections', 'no-detection_scores', 'unknown-class', 'too-few-detections', 'short-box'])
+def test_unreadable_detections_raise_detector_error(post, reply):
+    post.result = FakeResponse(body=reply)
+
+    with pytest.raises(ObjectDetectorError, match="detections that cannot be read"):
+        detect()
+
+
 def image_in_mode(mode, fmt):
     data = BytesIO()
     Image.open(CAT_IMAGE).convert(mode).save(data, fmt)
